@@ -87,3 +87,4 @@ npm test             # runs `node --test` (Node's built-in test runner, no insta
 - No CI config is in the repo.
 - `.gitignore` covers `.superpowers/` and `node_modules/`. `.agentherd/` is excluded at runtime through `.git/info/exclude`, not in `.gitignore`.
 - The README was re-checked against the source in T22 (reset, POST hardening, dashboard reconnect) and matches.
+- T48: README re-checked against `bin/agentherd.js`, `src/tui.js` (all slash commands plus `/help` fallback), `src/daemon.js` (port 4321 to 4340, localhost-only Host check, routes), `src/git.js` (`_main` worktree, stale `task-N` cleanup, fresh-folder `git init`), and `src/orchestrator.js` (15 min limit pause). No mismatch found; README unchanged. The README has no endpoint list, so none to compare.
