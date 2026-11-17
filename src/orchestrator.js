@@ -170,6 +170,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         `Open tasks (backlog, in progress, in review; do not plan these again):\n${list(of(...OPEN).map((t) => `T${t.id} [${t.role}] ${t.title}`))}`,
         `Follow-ups proposed by the team (add only the ones that matter and are not covered yet):\n${list(proposals.map((p) => `[${p.role}] ${p.title}: ${p.description} (from ${p.by})`))}`,
         `Blocked tasks (drop or replace them via dropTaskIds/newTasks):\n${list(of('blocked').map((t) => `T${t.id} [${t.role}] ${t.title} (notes: ${t.notes.join(' | ')})`))}`,
+        `Up to ${state.maxAgents} agents work at once, one per role; spread tasks across frontend, backend, qa and researcher so they can run in parallel.`,
         'Plan QA tasks only for features that are already done.',
         'Plan the next tasks. Use dropTaskIds to remove backlog or blocked tasks that are obsolete.',
       ].join('\n\n'),
@@ -214,5 +215,39 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     recover();
   }
 
-  return { tick, recover, stopAll, running };
+  // owner controls
+  function setMaxAgents(n) {
+    if (n > state.maxAgents) state.leadIdle = false; // more room only helps if the Lead plans more work
+    state.maxAgents = n;
+    emit('agentHerd', `agents at once: ${n}`);
+    tick();
+  }
+
+  function clearBacklog() {
+    const drop = state.tasks.filter((t) => t.status === 'backlog');
+    for (const t of drop) try { git.removeTaskWorktree(state.folder, t.id, { keepBranchAs: `task-${t.id}` }); } catch {}
+    state.tasks = state.tasks.filter((t) => !drop.includes(t));
+    state.proposals = [];
+    state.leadIdle = true; // don't refill at once; the next finished task or owner message replans
+    emit('agentHerd', `backlog cleared (${drop.length} task${drop.length === 1 ? '' : 's'})`);
+    return drop.length;
+  }
+
+  // back to the backlog with fresh attempts; the worktree stays so the partial work is kept
+  function restartTask(id) {
+    const task = state.tasks.find((t) => t.id === id);
+    if (!task || task.status === 'done') return false;
+    for (const [role, entry] of running) {
+      if (entry.taskId !== id) continue;
+      running.delete(role); // its result is ignored (see start)
+      idle(role);
+      entry.kill?.();
+    }
+    Object.assign(task, { status: 'backlog', attempts: 0, reviewRounds: 0, reviewing: false });
+    emit('agentHerd', `T${id} restarted by the product owner`);
+    tick();
+    return true;
+  }
+
+  return { tick, recover, stopAll, running, setMaxAgents, clearBacklog, restartTask };
 }

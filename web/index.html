@@ -89,6 +89,7 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
     <button id="pause">Pause</button>
     <button id="resume" class="primary">Resume</button>
     <button id="stop">Stop</button>
+    <button id="clear" title="Remove every task waiting in the backlog">Clear backlog</button>
     <label>Agents at once <select id="max"></select></label>
     <label>Provider <select id="provider" title="Claude Code provider profile"></select></label>
   </div>
@@ -163,6 +164,7 @@ function renderDetail(){
   row('Created by',t.createdBy);row('Attempts',t.attempts);row('Review rounds',t.reviewRounds);
   row('Branch',t.branch);row('Commit',t.commit);
   d.append(dl);
+  if(t.status!=='done'){const r=el('button','','Restart task');r.title='Back to the backlog with fresh attempts; work so far is kept';r.onclick=()=>post('/api/control',{action:'restart',taskId:t.id});d.append(r)}
   if(t.notes&&t.notes.length){d.append(el('b','','Notes'));const ul=el('ul');t.notes.forEach(n=>ul.append(el('li','',n)));d.append(ul)}
 }
 
@@ -247,6 +249,7 @@ for(let i=1;i<=6;i++)$('max').append(new Option(i,i));
 $('pause').onclick=()=>post('/api/control',{action:'pause'});
 $('resume').onclick=()=>post('/api/control',{action:'resume'});
 $('stop').onclick=()=>{if(confirm('Stop the team? Running agents are cancelled.'))post('/api/control',{action:'stop'})};
+$('clear').onclick=()=>{const n=S?S.counts.backlog:0;if(n&&confirm(`Remove all ${n} backlog tasks? The Lead plans new ones after the next task finishes or when you send a message.`))post('/api/control',{action:'clearBacklog'})};
 $('max').onchange=e=>post('/api/control',{maxAgents:Number(e.target.value)});
 $('provider').onchange=e=>post('/api/control',{provider:e.target.value});
 async function send(){

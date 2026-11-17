@@ -30,6 +30,8 @@ Type a sentence at the prompt to send a wish to the team ("add dark mode"). Slas
 | --- | --- |
 | `/pause`, `/resume` | pause or resume the team |
 | `/agents N` | allow at most N agents at once (1 to 6) |
+| `/restart ID` | put a task (blocked, stuck or running) back in the backlog with fresh attempts; its work so far is kept |
+| `/clear` | remove every task waiting in the backlog |
 | `/tasks` | list all tasks |
 | `/task <id>` | show one task (e.g. `/task 3`) |
 | `/web` | open the dashboard in your browser |
@@ -49,7 +51,7 @@ git merge agentherd
 
 ## Quota tips
 
-- Use `/agents 2` (or 1) to spend your subscription more slowly.
+- Use `/agents 2` (or 1) to spend your subscription more slowly. Each role runs one agent, so the limit only matters when several roles have work; raising it asks the Lead to plan more in parallel.
 - When a usage limit is hit, the team pauses, puts the task back, and resumes at the reset time the CLI reports (otherwise after about 15 minutes).
 - If another provider is configured, `/provider <name>` switches to it without restarting the team.
 

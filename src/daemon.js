@@ -112,15 +112,21 @@ const server = http.createServer(async (req, res) => {
         send(res, 200, { ok: true });
         return orch.tick();
       }
-      const { action, maxAgents, provider } = body;
-      if (action !== undefined && !['pause', 'resume', 'stop'].includes(action)) return send(res, 400, { error: 'unknown action' });
+      const { action, maxAgents, provider, taskId } = body;
+      if (action !== undefined && !['pause', 'resume', 'stop', 'clearBacklog', 'restart'].includes(action)) return send(res, 400, { error: 'unknown action' });
+      if (action === 'clearBacklog') { const n = orch.clearBacklog(); push(); return send(res, 200, { ok: true, cleared: n }); }
+      if (action === 'restart') {
+        if (!Number.isInteger(taskId)) return send(res, 400, { error: 'taskId must be a number' });
+        if (!orch.restartTask(taskId)) return send(res, 400, { error: `T${taskId} not found or already done` });
+        push();
+        return send(res, 200, { ok: true });
+      }
       if (maxAgents !== undefined && !(Number.isInteger(maxAgents) && maxAgents >= 1 && maxAgents <= 6)) return send(res, 400, { error: 'maxAgents must be 1..6' });
       if (provider !== undefined && (typeof provider !== 'string' || !Object.hasOwn(providers, provider))) return send(res, 400, { error: 'unknown provider' });
       if (provider !== undefined) {
         try { providerEnv(providers[provider]); } catch (e) { return send(res, 400, { error: e.message }); }
       }
       if (action === undefined && maxAgents === undefined && provider === undefined) return send(res, 400, { error: 'nothing to do' });
-      if (maxAgents !== undefined) state.maxAgents = maxAgents;
       if (action === 'pause') state.status = 'paused';
       if (action === 'resume') state.status = 'running';
       if (action === 'stop') state.status = 'stopped';
@@ -129,6 +135,7 @@ const server = http.createServer(async (req, res) => {
         log(state, 'agentHerd', `provider switched to ${providers[provider].label || provider}`);
       }
       saveState(state);
+      if (maxAgents !== undefined) orch.setMaxAgents(maxAgents);
       push();
       if (action === 'stop') { res.on('finish', shutdown); return send(res, 200, { ok: true }); }
       send(res, 200, { ok: true });

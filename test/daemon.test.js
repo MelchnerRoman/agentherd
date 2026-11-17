@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { createState, saveState } from '../src/store.js';
+import { createState, saveState, loadState, addTask } from '../src/store.js';
 import { readDaemon, ensureDaemon, api, subscribe, stopOtherTeams } from '../src/client.js';
 
 process.env.AGENTHERD_CLAUDE = new URL('./fake-claude', import.meta.url).pathname;
@@ -146,4 +146,20 @@ test('stopOtherTeams stops teams in other folders only', async () => {
   assert.ok(!stopped.includes(b));
   assert.ok(await gone(pidA));
   assert.ok(readDaemon(b));
+});
+
+test('control: clearBacklog and restart', async () => {
+  const f = mk();
+  const st = loadState(f);
+  for (const role of ['frontend', 'backend', 'qa']) addTask(st, { title: `${role} job`, description: 'd', role, createdBy: 't' });
+  Object.assign(st.tasks[2], { status: 'blocked', attempts: 2 });
+  saveState(st);
+  const { port } = await ensureDaemon(f);
+  const r = await api(port, 'POST', '/api/control', { action: 'clearBacklog' });
+  assert.equal(r.cleared, 2);
+  assert.equal((await api(port, 'POST', '/api/control', { action: 'restart', taskId: 3 }))._status, 200);
+  const s = await api(port, 'GET', '/api/state');
+  assert.deepEqual(s.tasks.map((t) => [t.id, t.status, t.attempts]), [[3, 'backlog', 0]]);
+  assert.equal((await api(port, 'POST', '/api/control', { action: 'restart', taskId: 42 }))._status, 400);
+  assert.equal((await api(port, 'POST', '/api/control', { action: 'restart' }))._status, 400);
 });

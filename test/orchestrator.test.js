@@ -540,3 +540,61 @@ test('real runner + fake claude: usage-limit error pauses 15 min, stays paused u
     assert.ok(o.running.has('qa'));
   } finally { o.stopAll(); delete process.env.FAKE_MODE; delete process.env.AGENTHERD_CLAUDE; }
 });
+
+test('raising maxAgents wakes an idle Lead; lowering does not', () => {
+  const { state, o, count } = setup({ maxAgents: 2 });
+  state.leadIdle = true;
+  o.setMaxAgents(1);
+  assert.equal(state.maxAgents, 1);
+  assert.equal(count('lead'), 0);
+  o.setMaxAgents(4);
+  assert.equal(state.maxAgents, 4);
+  assert.equal(count('lead'), 1);
+});
+
+test('lead prompt says how many agents can work at once', () => {
+  const { o, last } = setup({ maxAgents: 4 });
+  o.tick();
+  assert.match(last('lead').prompt, /Up to 4 agents/);
+});
+
+test('clearBacklog drops only backlog tasks and their proposals, and keeps the Lead from refilling at once', () => {
+  const { state, o, count } = setup({ tasks: [{ role: 'frontend' }, { role: 'backend' }, { role: 'qa' }] });
+  state.tasks[1].status = 'blocked';
+  state.tasks[2].status = 'done';
+  state.proposals.push({ title: 'x', description: 'y', role: 'qa', by: 'QA' });
+  assert.equal(o.clearBacklog(), 1);
+  assert.deepEqual(state.tasks.map((t) => t.id), [2, 3]);
+  assert.equal(state.proposals.length, 0);
+  o.tick();
+  assert.equal(count('lead'), 0);
+});
+
+test('restartTask: blocked → backlog with counters reset, notes kept', () => {
+  const { state, o } = setup({ tasks: [{ role: 'qa' }], status: 'paused' });
+  Object.assign(state.tasks[0], { status: 'blocked', attempts: 2, reviewRounds: 3, notes: ['denied'] });
+  assert.equal(o.restartTask(1), true);
+  assert.equal(state.tasks[0].status, 'backlog');
+  assert.equal(state.tasks[0].attempts, 0);
+  assert.equal(state.tasks[0].reviewRounds, 0);
+  assert.deepEqual(state.tasks[0].notes, ['denied']);
+});
+
+test('restartTask kills the running agent, ignores its result, and starts the task again', async () => {
+  const { state, o, calls, count } = setup({ tasks: [{ role: 'frontend' }] });
+  o.tick();
+  const first = calls.find((c) => c.role === 'frontend');
+  assert.equal(o.restartTask(1), true);
+  await flush();
+  assert.ok(first.killed);
+  assert.equal(state.tasks[0].attempts, 0);
+  assert.equal(state.tasks[0].status, 'in_progress');
+  assert.equal(count('frontend'), 2);
+});
+
+test('restartTask refuses done and unknown tasks', () => {
+  const { state, o } = setup({ tasks: [{ role: 'qa' }] });
+  state.tasks[0].status = 'done';
+  assert.equal(o.restartTask(1), false);
+  assert.equal(o.restartTask(99), false);
+});

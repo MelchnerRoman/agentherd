@@ -33,7 +33,7 @@ export function renderView(state, { width, height, disconnected = false }) {
   return lines.map((l) => clip(l, width)).join('\n');
 }
 
-const HELP = 'Type a wish for the team, or: /pause /resume /stop /tasks /task <id> /agents <n> /provider [name] /web /quit /help';
+const HELP = 'Type a wish for the team, or: /pause /resume /stop /tasks /task <id> /agents <n> /restart <id> /clear /provider [name] /web /quit /help';
 
 export function tasksText(state) {
   const out = [];
@@ -115,6 +115,12 @@ export function startTui(port, folder) {
       case '/stop': {
         const e = await post('/api/control', { action: 'stop' });
         return e ? say(e) : detach('Team stopped.');
+      }
+      case '/clear': return say((await post('/api/control', { action: 'clearBacklog' })) ?? 'Backlog cleared.');
+      case '/restart': {
+        const id = Number(String(arg ?? '').replace(/^T/i, ''));
+        if (!id) return say('Usage: /restart <id>');
+        return say((await post('/api/control', { action: 'restart', taskId: id })) ?? `T${id} restarted.`);
       }
       case '/agents': return say((await post('/api/control', { maxAgents: Number(arg) })) ?? `Max agents set to ${arg}.`);
       case '/provider':
