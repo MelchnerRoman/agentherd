@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { prepareRepo, mainWorktreePath, taskWorktree, commitAll, diffVsIntegration, mergeTask, removeTaskWorktree, commitsAhead, changeStats, deleteConflictBranches, mergeStatus } from '../src/git.js';
+import { prepareRepo, mainWorktreePath, taskWorktree, commitAll, diffVsIntegration, mergeTask, removeTaskWorktree, commitsAhead, changeStats, deleteConflictBranches, mergeStatus, mergeIntoOwnerBranch } from '../src/git.js';
 
 const ID = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
 const git = (cwd, ...args) => execFileSync('git', [...ID, ...args], { cwd, encoding: 'utf8' }).trim();
@@ -295,4 +295,36 @@ test('mergeStatus lists task merges not yet in the owner branch', () => {
   assert.deepEqual(s.unmergedTaskIds, []);
   git(f, 'checkout', '-q', '--detach');
   assert.equal(mergeStatus(f).branch, null);
+});
+
+test('mergeIntoOwnerBranch: merges once, refuses a dirty checkout, aborts a conflict cleanly', () => {
+  const f = tmp();
+  fs.writeFileSync(path.join(f, 'a.txt'), 'base\n');
+  git(f, 'init', '-q'); git(f, 'add', '-A'); git(f, 'commit', '-qm', 'base');
+  prepareRepo(f);
+  const t = taskWorktree(f, 1);
+  fs.writeFileSync(path.join(t, 'a.txt'), 'team\n');
+  commitAll(t, 'T1: change a');
+  mergeTask(f, 1, 'change a');
+
+  fs.writeFileSync(path.join(f, 'a.txt'), 'mine, uncommitted\n');
+  let r = mergeIntoOwnerBranch(f);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /uncommitted changes/);
+
+  git(f, 'commit', '-qam', 'owner edits a'); // now conflicts with the team's change
+  const before = git(f, 'rev-parse', 'HEAD');
+  r = mergeIntoOwnerBranch(f);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /merge conflict/);
+  assert.equal(git(f, 'rev-parse', 'HEAD'), before);
+  assert.equal(git(f, 'status', '--porcelain', '--untracked-files=no'), '');
+
+  git(f, 'reset', '-q', '--hard', 'HEAD~1'); // owner drops their edit
+  r = mergeIntoOwnerBranch(f);
+  assert.equal(r.ok, true);
+  assert.ok(r.commit);
+  assert.equal(fs.readFileSync(path.join(f, 'a.txt'), 'utf8'), 'team\n');
+  assert.equal(mergeStatus(f).ahead, 0);
+  assert.equal(mergeIntoOwnerBranch(f).commit, null); // nothing left to merge
 });

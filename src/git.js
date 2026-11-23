@@ -113,3 +113,22 @@ export function mergeStatus(folder) {
   const unmergedTaskIds = subjects.map((s) => /^T(\d+):/.exec(s)?.[1]).filter(Boolean).map(Number);
   return { branch, ahead, unmergedTaskIds };
 }
+
+// The owner's "Merge into <branch>" button: one --no-ff merge commit of agentherd into the
+// checked-out branch. Refuses a dirty checkout; a conflict is aborted so the repo stays clean.
+export function mergeIntoOwnerBranch(folder) {
+  const branch = run(folder, 'rev-parse', '--abbrev-ref', 'HEAD');
+  if (branch === 'HEAD') return { ok: false, error: 'your project is on a detached checkout; check out a branch first' };
+  if (run(folder, 'status', '--porcelain', '--untracked-files=no')) return { ok: false, error: `you have uncommitted changes on ${branch}; commit or stash them first` };
+  if (Number(run(folder, 'rev-list', '--count', `${branch}..agentherd`)) === 0) return { ok: true, branch, commit: null };
+  try {
+    run(folder, ...IDENT, 'merge', '--no-ff', 'agentherd', '-m', `Merge agentherd: work from the agentHerd team`);
+  } catch (e) {
+    const conflict = ok(folder, 'rev-parse', '-q', '--verify', 'MERGE_HEAD');
+    if (conflict) ok(folder, 'merge', '--abort');
+    return { ok: false, error: conflict
+      ? `merge conflict with ${branch}; nothing was changed. Run git merge agentherd yourself to resolve it`
+      : (e.stderr?.toString() || e.message).trim().split('\n').slice(-3).join(' ') };
+  }
+  return { ok: true, branch, commit: run(folder, 'rev-parse', '--short', 'HEAD') };
+}

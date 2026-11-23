@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadState, saveState, counts, log } from './store.js';
-import { prepareRepo, deleteConflictBranches, mergeStatus } from './git.js';
+import { prepareRepo, deleteConflictBranches, mergeStatus, mergeIntoOwnerBranch } from './git.js';
 import { createOrchestrator } from './orchestrator.js';
 import { ROLES } from './roles.js';
 import { registerProject } from './projects.js';
@@ -136,7 +136,15 @@ const server = http.createServer(async (req, res) => {
         push();
         return send(res, 200, { ok: true });
       }
-      if (action !== undefined && !['pause', 'resume', 'stop', 'clearBacklog', 'restart'].includes(action)) return send(res, 400, { error: 'unknown action' });
+      if (action !== undefined && !['pause', 'resume', 'stop', 'clearBacklog', 'restart', 'mergeToBranch'].includes(action)) return send(res, 400, { error: 'unknown action' });
+      if (action === 'mergeToBranch') {
+        const r = mergeIntoOwnerBranch(folder);
+        log(state, 'agentHerd', r.ok ? (r.commit ? `merged agentherd into ${r.branch} (${r.commit})` : `nothing to merge into ${r.branch}`) : `merge into your branch failed: ${r.error}`);
+        saveState(state);
+        refreshMerge();
+        push();
+        return send(res, r.ok ? 200 : 409, r.ok ? r : { error: r.error });
+      }
       if (action === 'clearBacklog') { const n = orch.clearBacklog(); push(); return send(res, 200, { ok: true, cleared: n }); }
       if (action === 'restart') {
         if (!Number.isInteger(taskId)) return send(res, 400, { error: 'taskId must be a number' });

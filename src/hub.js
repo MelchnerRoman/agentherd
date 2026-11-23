@@ -8,7 +8,7 @@ import { loadState, createState, counts } from './store.js';
 import { pathToFileURL } from 'node:url';
 import { readDaemon, ensureDaemon, stopOtherTeams, api, HUB_PORT } from './client.js';
 import { listProjects, registerProject, forgetProject } from './projects.js';
-import { mergeStatus } from './git.js';
+import { mergeStatus, mergeIntoOwnerBranch } from './git.js';
 
 function describe({ folder, lastUsed }) {
   const exists = fs.existsSync(folder);
@@ -78,6 +78,11 @@ export function createHub() {
         const d = readDaemon(folder);
         if (d) await api(d.port, 'POST', '/api/control', { action: 'stop' }).catch(() => {});
         return send(res, 200, { ok: true });
+      }
+      if (pathname === '/api/merge') {
+        if (!loadState(folder)) return send(res, 400, { error: 'not an agentHerd project' });
+        const r = mergeIntoOwnerBranch(folder);
+        return send(res, r.ok ? 200 : 409, r.ok ? r : { error: r.error });
       }
       if (pathname === '/api/forget') { forgetProject(folder); return send(res, 200, { ok: true }); }
       send(res, 404, { error: 'not found' });

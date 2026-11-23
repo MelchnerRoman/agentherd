@@ -40,7 +40,7 @@ export function renderView(state, { width, height, disconnected = false }) {
   return lines.map((l) => clip(l, width)).join('\n');
 }
 
-const HELP = 'Type a wish for the team, or: /pause /resume /stop /tasks /task <id> /agents <n> /restart <id> /clear /done <text> /model <role> <name|default> /provider [name] /hub /web /quit /help';
+const HELP = 'Type a wish for the team, or: /pause /resume /stop /tasks /task <id> /agents <n> /restart <id> /clear /merge /done <text> /model <role> <name|default> /provider [name] /hub /web /quit /help';
 
 export function tasksText(state) {
   const out = [];
@@ -134,6 +134,12 @@ export function startTui(port, folder) {
         return say((await post('/api/control', { role, model: m })) ?? `${role} now uses ${m || 'its default model'}.`);
       }
       case '/hub': openUrl('http://localhost:4320'); return say('Opening the home page at http://localhost:4320');
+      case '/merge': {
+        const b = state?.merge?.branch;
+        if (!b) return say('Your project is on a detached checkout; check out a branch first.');
+        if (arg !== 'yes') return say(`This merges the team's work into ${b} (one merge commit; undo with git reset --hard ORIG_HEAD). Type /merge yes to do it.`);
+        return say((await post('/api/control', { action: 'mergeToBranch' })) ?? `Merged into ${b}.`);
+      }
       case '/clear': return say((await post('/api/control', { action: 'clearBacklog' })) ?? 'Backlog cleared.');
       case '/restart': {
         const id = Number(String(arg ?? '').replace(/^T/i, ''));

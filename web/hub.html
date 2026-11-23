@@ -114,13 +114,24 @@ function card(p){
     const k=p.counts;
     c.append(el('div','nums',`${k.backlog} backlog · ${k.in_progress} in progress · ${k.review} in review · ${k.done} done`+(k.blocked?` · ${k.blocked} blocked`:'')+(p.tokens?` · ${fmtTokens(p.tokens)} tokens`:'')));
   }
-  const g=p.merge;
+  const g=p.merge;let mergeBtn=null;
   if(g&&g.branch&&p.counts&&p.counts.done){
     const n=g.unmergedTaskIds.length;
     if(!g.ahead)c.append(el('div','mg ok','✓ All team work is merged into '+g.branch));
-    else{const m=el('div','mg');m.append((n?`${n} finished task${n===1?'':'s'}`:`${g.ahead} commits`)+` not merged into ${g.branch} yet · `,el('code','','git merge agentherd'));c.append(m)}
+    else{
+      const m=el('div','mg');m.append((n?`${n} finished task${n===1?'':'s'}`:`${g.ahead} commits`)+` not merged into ${g.branch} yet · `,el('code','','git merge agentherd'));c.append(m);
+      const mb=el('button','primary','Merge into '+g.branch);
+      mb.onclick=async()=>{
+        if(!confirm(`Merge ${n?n+' finished task'+(n===1?'':'s'):'the team’s work'} into ${g.branch} in ${p.name}?\n\nThis adds one merge commit to ${g.branch}. Undo it with:  git reset --hard ORIG_HEAD`))return;
+        mb.disabled=true;mb.textContent='Merging…';
+        try{const r=await post('/api/merge',{folder:p.folder});flash(`Merged into ${r.branch}${r.commit?' ('+r.commit+')':''}.`)}
+        catch(e){flash(e.message)}
+      };
+      mergeBtn=mb;
+    }
   }
   const a=el('div','acts');
+  if(mergeBtn)a.append(mergeBtn);
   if(on){
     const open=el('a','btn primary','Open dashboard');open.href=`http://localhost:${p.port}`;open.target='_blank';open.rel='noopener';
     const stop=el('button','','Stop');stop.onclick=()=>post('/api/stop',{folder:p.folder}).catch(e=>flash(e.message));

@@ -176,9 +176,16 @@ function renderMerge(){
   const n=g.unmergedTaskIds.length;
   p.className='todo';
   p.append(n?`${n} finished task${n===1?'':'s'} not merged into ${g.branch} yet.`:`The agentherd branch has ${g.ahead} commit${g.ahead===1?'':'s'} not in ${g.branch} yet.`,' Run ',el('code','','git merge agentherd'),' in your project folder.');
+  const m=el('button','primary','Merge into '+g.branch);
+  m.onclick=async()=>{
+    const what=n?`${n} finished task${n===1?'':'s'}`:'the team’s work';
+    if(!confirm(`Merge ${what} into ${g.branch}?\n\nThis adds one merge commit to ${g.branch} in your project folder. Undo it with:  git reset --hard ORIG_HEAD`))return;
+    m.disabled=true;m.textContent='Merging…';
+    if(!await post('/api/control',{action:'mergeToBranch'})){m.disabled=false;m.textContent='Merge into '+g.branch}
+  };
   const b=el('button','','Copy command');
   b.onclick=()=>navigator.clipboard.writeText('git merge agentherd').then(()=>{b.textContent='Copied'});
-  p.append(b);
+  p.append(m,b);
 }
 
 function card(t){

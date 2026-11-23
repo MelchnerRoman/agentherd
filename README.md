@@ -34,6 +34,7 @@ Type a sentence at the prompt to send a wish to the team ("add dark mode"). Slas
 | `/agents N` | allow at most N agents at once (1 to 6) |
 | `/restart ID` | put a task (blocked, stuck or running) back in the backlog with fresh attempts; its work so far is kept |
 | `/clear` | remove every task waiting in the backlog |
+| `/merge yes` | merge the team's work into your checked-out branch |
 | `/done <text>` | set the definition of done (`/done` alone clears it) |
 | `/model <role> <name>` | pick the model for one role, e.g. `/model reviewer haiku`; `default` goes back |
 | `/hub` | open the home page with all projects |
@@ -59,6 +60,8 @@ git merge agentherd
 ```
 
 The dashboard, the home page and the terminal view show what is not merged into your branch yet (for example "3 finished tasks not merged into main yet"), and each done task shows "in main" or "not in main yet". It updates within 5 seconds after you merge.
+
+Or press **Merge into main** (your checked-out branch) in the dashboard or on the home page, or type `/merge yes` in the terminal view. It adds one merge commit, refuses if you have uncommitted changes, and if there is a conflict it changes nothing and asks you to run `git merge agentherd` yourself. Undo a merge with `git reset --hard ORIG_HEAD`.
 
 ## Quota tips
 

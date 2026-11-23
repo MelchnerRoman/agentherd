@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -186,4 +187,25 @@ test('control: definition of done, per-role model; a message lifts a goal-reache
   assert.equal(s.definitionOfDone, 'tests pass');
   const list = JSON.parse(fs.readFileSync(path.join(process.env.AGENTHERD_HOME, 'projects.json'), 'utf8'));
   assert.ok(list.some((p) => p.folder === path.resolve(f)));
+});
+
+test('control: mergeToBranch merges agentherd into the owner branch, refuses a dirty checkout', async () => {
+  const f = mk();
+  const { port } = await ensureDaemon(f);
+  const main = path.join(f, '.agentherd', 'worktrees', '_main');
+  const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(main, 'team.txt'), 'x\n');
+  g(main, 'add', '-A'); g(main, 'commit', '-qm', 'T1: team work');
+  fs.writeFileSync(path.join(f, 'mine.txt'), 'tracked\n');
+  g(f, 'add', 'mine.txt'); // staged, uncommitted
+  let r = await api(port, 'POST', '/api/control', { action: 'mergeToBranch' });
+  assert.equal(r._status, 409);
+  assert.match(r.error, /uncommitted/);
+  g(f, 'commit', '-qm', 'mine');
+  r = await api(port, 'POST', '/api/control', { action: 'mergeToBranch' });
+  assert.equal(r._status, 200);
+  assert.ok(r.commit);
+  assert.ok(fs.existsSync(path.join(f, 'team.txt')));
+  const s = await api(port, 'GET', '/api/state');
+  assert.equal(s.merge.ahead, 0);
 });
