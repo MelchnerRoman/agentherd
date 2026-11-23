@@ -58,6 +58,8 @@ The team works on a branch called `agentherd`, created from your current commit.
 git merge agentherd
 ```
 
+The dashboard, the home page and the terminal view show what is not merged into your branch yet (for example "3 finished tasks not merged into main yet"), and each done task shows "in main" or "not in main yet". It updates within 5 seconds after you merge.
+
 ## Quota tips
 
 - Use `/agents 2` (or 1) to spend your subscription more slowly. Each role runs one agent, so the limit only matters when several roles have work; raising it asks the Lead to plan more in parallel.
