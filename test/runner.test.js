@@ -33,6 +33,16 @@ test('buildArgs: lead and reviewer get read-only tools, workers the full list', 
     assert.ok(tools(ROLES.qa).includes(t), t);
 });
 
+test('buildArgs: lean runs load only the allowed tools and skip user MCP, skills and plugins', () => {
+  const args = buildArgs(ROLES.reviewer, 'x');
+  assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep,Bash');
+  assert.ok(args.includes('--strict-mcp-config'));
+  assert.ok(args.includes('--disable-slash-commands'));
+  assert.equal(args[args.indexOf('--setting-sources') + 1], 'project,local');
+  const worker = buildArgs(ROLES.qa, 'x');
+  assert.equal(worker[worker.indexOf('--tools') + 1], 'Read,Glob,Grep,Bash,Edit,Write,WebSearch,WebFetch');
+});
+
 test('parseLine tool_use', () => {
   const line = '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"src/a.js"}}]}}';
   assert.deepEqual(parseLine(line), { activity: 'Edit src/a.js' });

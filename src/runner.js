@@ -7,15 +7,22 @@ const READ_ONLY = ['Read', 'Glob', 'Grep', 'Bash(git log*)', 'Bash(git diff*)', 
   'Bash(ls *)', 'Bash(cat *)', 'Bash(head *)', 'Bash(tail *)', 'Bash(grep *)', 'Bash(wc *)', 'Bash(sed -n *)'];
 const WORKER_TOOLS = [...READ_ONLY, 'Edit', 'Write', 'Bash(npm *)', 'Bash(npx *)', 'Bash(node *)', 'Bash(cargo *)', 'WebSearch', 'WebFetch'];
 
+// Only load the tools an agent may use, and none of the user's MCP servers, skills,
+// plugins or hooks: that cut each run's starting context from ~31k to ~9k tokens.
+const LEAN = ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project,local'];
+
 export function buildArgs(role, prompt, model = role.model) {
+  const allowed = role.kind === 'worker' ? WORKER_TOOLS : READ_ONLY;
   return [
+    ...LEAN,
+    '--tools', [...new Set(allowed.map((t) => t.replace(/\(.*/, '')))].join(','),
     '-p', prompt,
     '--model', model,
     '--output-format', 'stream-json', '--verbose',
     '--json-schema', JSON.stringify(SCHEMAS[role.kind]),
     '--append-system-prompt', role.prompt,
     '--permission-mode', 'dontAsk',
-    '--allowedTools', ...(role.kind === 'worker' ? WORKER_TOOLS : READ_ONLY),
+    '--allowedTools', ...allowed,
   ];
 }
 
