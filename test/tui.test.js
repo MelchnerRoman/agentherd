@@ -82,3 +82,10 @@ test('goal reached, definition of done, tokens and per-role model show up', () =
   assert.equal(v[2], 'Done when: tests pass');
   assert.ok(v.some((l) => /QA\s+\[opus\] 12k\s+idle/.test(l)));
 });
+
+test('merge state line: unmerged tasks, or all merged', () => {
+  let v = renderView(mk({ merge: { branch: 'main', ahead: 4, unmergedTaskIds: [3, 5] } }), { width: 200, height: 30 });
+  assert.match(v, /Not merged into main yet: T3 T5 · run git merge agentherd/);
+  v = renderView(mk({ merge: { branch: 'main', ahead: 0, unmergedTaskIds: [] } }), { width: 200, height: 30 });
+  assert.match(v, /✓ all team work is merged into main/);
+});

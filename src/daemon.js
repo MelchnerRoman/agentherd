@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadState, saveState, counts, log } from './store.js';
-import { prepareRepo, deleteConflictBranches } from './git.js';
+import { prepareRepo, deleteConflictBranches, mergeStatus } from './git.js';
 import { createOrchestrator } from './orchestrator.js';
 import { ROLES } from './roles.js';
 import { registerProject } from './projects.js';
@@ -35,8 +35,10 @@ try { providerEnv(providers[state.provider]); } catch (e) {
   state.provider = 'claude';
 }
 let timer = null;
+// is the team's work in the owner's branch yet? (git only; not saved in state.json)
+let merge = null;
 const payload = () => JSON.stringify({
-  ...state, counts: counts(state), providers: providerList(providers), providerLabel: providers[state.provider]?.label,
+  ...state, counts: counts(state), providers: providerList(providers), providerLabel: providers[state.provider]?.label, merge,
 });
 const push = () => { // throttle SSE to 4/s, trailing edge
   if (timer) return;
@@ -47,6 +49,11 @@ const push = () => { // throttle SSE to 4/s, trailing edge
   }, 250);
 };
 const orch = createOrchestrator(state, { onChange: push, providers });
+function refreshMerge() {
+  let m;
+  try { m = mergeStatus(folder); } catch { m = null; }
+  if (JSON.stringify(m) !== JSON.stringify(merge)) { merge = m; push(); }
+}
 
 const send = (res, code, obj) => {
   res.writeHead(code, { 'Content-Type': 'application/json' });
@@ -176,7 +183,8 @@ server.on('listening', () => {
   try { deleteConflictBranches(folder, state.tasks.filter((t) => t.status === 'done').map((t) => t.id)); } catch {}
   orch.recover();
   orch.tick();
-  setInterval(() => orch.tick(), 5000);
+  refreshMerge();
+  setInterval(() => { orch.tick(); refreshMerge(); }, 5000);
 });
 // stderr goes to .agentherd/daemon.log; the activity feed is what the owner actually sees
 const report = (kind) => (e) => {

@@ -103,3 +103,13 @@ export function deleteConflictBranches(folder, taskIds) {
     if (m && ids.has(m[1])) ok(folder, 'branch', '-D', b);
   }
 }
+
+// How far the owner's checked-out branch is from agentherd: which task merges are not in it yet.
+export function mergeStatus(folder) {
+  const branch = run(folder, 'rev-parse', '--abbrev-ref', 'HEAD');
+  if (branch === 'HEAD') return { branch: null, ahead: 0, unmergedTaskIds: [] }; // detached checkout
+  const ahead = Number(run(folder, 'rev-list', '--count', `${branch}..agentherd`));
+  const subjects = ahead ? run(folder, 'log', '--merges', '--format=%s', `${branch}..agentherd`).split('\n') : [];
+  const unmergedTaskIds = subjects.map((s) => /^T(\d+):/.exec(s)?.[1]).filter(Boolean).map(Number);
+  return { branch, ahead, unmergedTaskIds };
+}

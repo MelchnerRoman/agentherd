@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { prepareRepo, mainWorktreePath, taskWorktree, commitAll, diffVsIntegration, mergeTask, removeTaskWorktree, commitsAhead, changeStats, deleteConflictBranches } from '../src/git.js';
+import { prepareRepo, mainWorktreePath, taskWorktree, commitAll, diffVsIntegration, mergeTask, removeTaskWorktree, commitsAhead, changeStats, deleteConflictBranches, mergeStatus } from '../src/git.js';
 
 const ID = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
 const git = (cwd, ...args) => execFileSync('git', [...ID, ...args], { cwd, encoding: 'utf8' }).trim();
@@ -273,4 +273,26 @@ test('deleteConflictBranches removes only conflict branches of the given tasks',
   deleteConflictBranches(f, [3]);
   const left = git(f, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/task-*').split('\n').sort();
   assert.deepEqual(left, ['task-3', 'task-4-conflict-1']);
+});
+
+test('mergeStatus lists task merges not yet in the owner branch', () => {
+  const f = tmp();
+  prepareRepo(f);
+  const user = git(f, 'rev-parse', '--abbrev-ref', 'HEAD');
+  for (const id of [1, 2]) {
+    const t = taskWorktree(f, id);
+    fs.writeFileSync(path.join(t, `f${id}.txt`), 'x');
+    commitAll(t, `T${id}: work`);
+    mergeTask(f, id, `task ${id}`);
+  }
+  let s = mergeStatus(f);
+  assert.equal(s.branch, user);
+  assert.deepEqual(s.unmergedTaskIds.sort(), [1, 2]);
+  assert.ok(s.ahead >= 2);
+  git(f, 'merge', '--no-edit', 'agentherd');
+  s = mergeStatus(f);
+  assert.equal(s.ahead, 0);
+  assert.deepEqual(s.unmergedTaskIds, []);
+  git(f, 'checkout', '-q', '--detach');
+  assert.equal(mergeStatus(f).branch, null);
 });

@@ -35,6 +35,9 @@ h2{margin:0 0 10px;font:600 13px/1 var(--sans);text-transform:uppercase;letter-s
 .goal{margin:0}
 .dod{margin:0;color:var(--mute);font-size:13px}
 .nums{color:var(--mute);font-size:13px}
+.mg{font-size:13px;color:var(--warn);font-weight:600}
+.mg.ok{color:var(--work);font-weight:400}
+.mg code{font-family:var(--mono);font-weight:400}
 .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
 .pill{padding:2px 9px;border-radius:99px;border:1px solid var(--line);font-size:12px;font-weight:600}
 .pill.running{color:var(--work);border-color:var(--work)}
@@ -110,6 +113,12 @@ function card(p){
   if(p.counts){
     const k=p.counts;
     c.append(el('div','nums',`${k.backlog} backlog · ${k.in_progress} in progress · ${k.review} in review · ${k.done} done`+(k.blocked?` · ${k.blocked} blocked`:'')+(p.tokens?` · ${fmtTokens(p.tokens)} tokens`:'')));
+  }
+  const g=p.merge;
+  if(g&&g.branch&&p.counts&&p.counts.done){
+    const n=g.unmergedTaskIds.length;
+    if(!g.ahead)c.append(el('div','mg ok','✓ All team work is merged into '+g.branch));
+    else{const m=el('div','mg');m.append((n?`${n} finished task${n===1?'':'s'}`:`${g.ahead} commits`)+` not merged into ${g.branch} yet · `,el('code','','git merge agentherd'));c.append(m)}
   }
   const a=el('div','acts');
   if(on){

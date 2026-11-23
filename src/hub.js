@@ -8,18 +8,22 @@ import { loadState, createState, counts } from './store.js';
 import { pathToFileURL } from 'node:url';
 import { readDaemon, ensureDaemon, stopOtherTeams, api, HUB_PORT } from './client.js';
 import { listProjects, registerProject, forgetProject } from './projects.js';
+import { mergeStatus } from './git.js';
 
 function describe({ folder, lastUsed }) {
   const exists = fs.existsSync(folder);
   let state = null;
   try { state = exists ? loadState(folder) : null; } catch {}
   const d = exists ? readDaemon(folder) : null;
+  let merge = null;
+  try { merge = state ? mergeStatus(folder) : null; } catch {}
   const status = !state ? 'new' : !d ? 'stopped' : state.goalReached ? 'goal reached' : state.status;
   return {
     folder, name: path.basename(folder), lastUsed, exists, status, port: d?.port ?? null,
     goal: state?.goal ?? '', definitionOfDone: state?.definitionOfDone ?? '',
     counts: state ? counts(state) : null,
     tokens: state ? Object.values(state.usage ?? {}).reduce((a, b) => a + b, 0) : 0,
+    merge,
   };
 }
 

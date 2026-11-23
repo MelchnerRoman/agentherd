@@ -66,3 +66,27 @@ test('render() shows goal reached, tokens per agent and the definition of done',
   const cards = els.agents.children.map(text);
   assert.ok(cards.some((c) => /QA.*13k tokens/.test(c)));
 });
+
+test('render() shows which done tasks are merged into the owner branch', () => {
+  const els = {};
+  const mkEl = () => ({ hidden: false, disabled: false, textContent: '', className: '', value: '', children: [], dataset: {}, options: [],
+    append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; }, style: {} });
+  let es;
+  const ctx = vm.createContext({
+    document: { getElementById: (id) => (els[id] ??= mkEl()), createElement: mkEl, querySelectorAll: () => [], activeElement: null },
+    Option: function () {}, EventSource: function () { es = this; }, fetch: () => new Promise(() => {}),
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, location: {}, confirm: () => false, console,
+  });
+  vm.runInContext(script, ctx);
+  const t = (id) => ({ id, title: `t${id}`, role: 'qa', status: 'done', commit: 'abc', attempts: 1, reviewRounds: 0, notes: [] });
+  es.onmessage({ data: JSON.stringify({
+    goal: 'g', folder: '/f', status: 'running', maxAgents: 3, agents: {}, activity: [], providers: [],
+    counts: { backlog: 0, in_progress: 0, review: 0, done: 2, blocked: 0 }, tasks: [t(1), t(2)],
+    merge: { branch: 'main', ahead: 3, unmergedTaskIds: [2] },
+  }) });
+  const text = (e) => [e.textContent, ...(e.children ?? []).map((c) => (typeof c === 'string' ? c : text(c)))].join('|');
+  assert.match(text(els.mergeline), /1 finished task not merged into main yet.*git merge agentherd/);
+  const done = text(els.board.children[3]);
+  assert.match(done, /#1 t1.*in main/);
+  assert.match(done, /#2 t2.*not in main yet/);
+});

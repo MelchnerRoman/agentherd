@@ -54,6 +54,13 @@ h2{margin:0 0 10px;font:600 16px/1 var(--sans)}
 a.btn{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 12px;text-decoration:none;color:inherit}
 a.btn:hover{border-color:var(--accent)}
 #doneline{margin:4px 0 0;font-size:13px}
+#mergeline{margin:6px 0 0;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#mergeline.ok{color:var(--work)}
+#mergeline.todo{color:var(--warn);font-weight:600}
+#mergeline code{font-family:var(--mono);font-weight:400}
+#mergeline button{padding:2px 8px;font-size:12px}
+.card .mg{color:var(--warn)}
+.card .mgok{color:var(--work)}
 .board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 @media(max-width:700px){.board{grid-template-columns:1fr}}
 .col{background:color-mix(in srgb,var(--panel) 55%,transparent);border:1px solid var(--line);border-radius:6px;padding:8px;min-height:90px}
@@ -89,7 +96,7 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
 </head>
 <body>
 <header>
-  <div class="goal"><h1 id="goal">Connecting to the team…</h1><p id="doneline" hidden></p><p id="folder"></p></div>
+  <div class="goal"><h1 id="goal">Connecting to the team…</h1><p id="doneline" hidden></p><p id="folder"></p><p id="mergeline" hidden></p></div>
   <div class="controls">
     <a class="btn" href="http://localhost:4320" title="All projects: start, stop and switch">All projects</a>
     <span id="status" class="pill"></span>
@@ -153,6 +160,27 @@ async function post(path,body){
   }
 }
 
+// done tasks: is the team's merge already in the owner's own branch?
+function mergeState(t){
+  const g=S.merge;
+  if(t.status!=='done'||!t.commit||!g||!g.branch)return null;
+  return g.unmergedTaskIds.includes(t.id)?{ok:false,text:'not in '+g.branch+' yet'}:{ok:true,text:'in '+g.branch};
+}
+
+function renderMerge(){
+  const p=$('mergeline'),g=S.merge;
+  p.hidden=!g;if(!g)return;
+  p.replaceChildren();
+  if(!g.branch){p.className='';p.textContent='Your project is on a detached checkout, so it can’t show what is merged.';return}
+  if(!g.ahead){p.className='ok';p.textContent='✓ All of the team’s work is merged into '+g.branch+'.';return}
+  const n=g.unmergedTaskIds.length;
+  p.className='todo';
+  p.append(n?`${n} finished task${n===1?'':'s'} not merged into ${g.branch} yet.`:`The agentherd branch has ${g.ahead} commit${g.ahead===1?'':'s'} not in ${g.branch} yet.`,' Run ',el('code','','git merge agentherd'),' in your project folder.');
+  const b=el('button','','Copy command');
+  b.onclick=()=>navigator.clipboard.writeText('git merge agentherd').then(()=>{b.textContent='Copied'});
+  p.append(b);
+}
+
 function card(t){
   const b=el('button','card'+(t.id===selected?' sel':''));
   b.append(el('span','ti','#'+t.id+' '+t.title));
@@ -161,6 +189,8 @@ function card(t){
   if(t.reviewRounds)m+=', review round '+t.reviewRounds;
   const me=el('span','me',m);
   if(t.status==='review'&&t.reviewing)me.append(' ',el('span','rv','being reviewed'));
+  const mg=mergeState(t);
+  if(mg)me.append(' · ',el('span',mg.ok?'mgok':'mg',mg.text));
   b.append(me);
   b.onclick=()=>{selected=t.id;render()};
   return b;
@@ -177,7 +207,7 @@ function renderDetail(){
   const row=(k,v)=>{if(v===null||v===undefined||v==='')return;dl.append(el('dt','',k),el('dd','',String(v)))};
   row('Role',ROLES[t.role]||t.role);row('Status',t.status.replace('_',' ')+(t.reviewing?' (being reviewed)':''));
   row('Created by',t.createdBy);row('Attempts',t.attempts);row('Review rounds',t.reviewRounds);
-  row('Branch',t.branch);row('Commit',t.commit);row('Tokens',t.tokens?fmtTokens(t.tokens):null);
+  row('Branch',t.branch);row('Commit',t.commit);row('Merged into your branch',mergeState(t)?.text);row('Tokens',t.tokens?fmtTokens(t.tokens):null);
   d.append(dl);
   if(t.status!=='done'){const r=el('button','','Restart task');r.title='Back to the backlog with fresh attempts; work so far is kept';r.onclick=()=>post('/api/control',{action:'restart',taskId:t.id});d.append(r)}
   if(t.notes&&t.notes.length){d.append(el('b','','Notes'));const ul=el('ul');t.notes.forEach(n=>ul.append(el('li','',n)));d.append(ul)}
@@ -243,6 +273,7 @@ function render(){
   if(bt.length){const w=el('div','cards');bt.forEach(t=>w.append(card(t)));bl.append(w)}
   else bl.append(el('p','empty','Nothing is stuck'));
   renderDetail();
+  renderMerge();
 
   const f=$('feed');f.replaceChildren();
   for(const a of s.activity.slice(-50).reverse()){

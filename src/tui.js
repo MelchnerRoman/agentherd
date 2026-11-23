@@ -21,6 +21,9 @@ export function renderView(state, { width, height, disconnected = false }) {
     `agentHerd · ${path.basename(state.folder)} · ${disconnected ? 'lost connection to the team, reconnecting…' : status} · agents ${working}/${state.maxAgents}${provider ? ` · provider ${provider}` : ''}`,
     `Backlog ${c.backlog} · In progress ${c.in_progress} · Review ${c.review} · Done ${c.done} · Blocked ${c.blocked}${total ? ` · ${tok(total)} tokens` : ''}`,
     ...(state.definitionOfDone ? [`Done when: ${state.definitionOfDone}`] : []),
+    ...(state.merge?.branch ? [state.merge.ahead
+      ? `Not merged into ${state.merge.branch} yet: ${state.merge.unmergedTaskIds.length ? state.merge.unmergedTaskIds.map((i) => `T${i}`).join(' ') : `${state.merge.ahead} commits`} · run git merge agentherd`
+      : `✓ all team work is merged into ${state.merge.branch}`] : []),
   ];
   const nameW = Math.max(...Object.values(ROLES).map((r) => r.name.length));
   for (const [id, r] of Object.entries(ROLES)) {
