@@ -74,3 +74,11 @@ test('/provider lists profiles and marks the active one', () => {
   assert.match(out, /claude – Claude Code default/);
   assert.match(out, /providers\.json/);
 });
+
+test('goal reached, definition of done, tokens and per-role model show up', () => {
+  const v = renderView(mk({ goalReached: true, definitionOfDone: 'tests pass', usage: { qa: 12_000, lead: 2_000_000 }, models: { qa: 'opus' } }), { width: 200, height: 30 }).split('\n');
+  assert.match(v[0], /goal reached/);
+  assert.match(v[1], /2\.0M tokens/);
+  assert.equal(v[2], 'Done when: tests pass');
+  assert.ok(v.some((l) => /QA\s+\[opus\] 12k\s+idle/.test(l)));
+});

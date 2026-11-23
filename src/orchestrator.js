@@ -8,6 +8,9 @@ const WORKERS = Object.values(ROLES).filter((r) => r.kind === 'worker').map((r) 
 const OPEN = ['backlog', 'in_progress', 'review'];
 const DIFF_CAP = 100_000;
 const LIMIT_WAIT = 15 * 60_000;
+// changes this small, or only to docs/tests, merge without a review
+const TRIVIAL_LINES = 5;
+const DOCS_OR_TESTS = /(^|\/)(docs?|tests?|__tests__|spec)\/|\.(md|mdx|rst)$|[._-](test|spec)\.[^/]+$/i;
 
 const fmtTask = (t) => `Task T${t.id}: ${t.title}\n${t.description}`;
 const list = (items) => (items.length ? items.map((s) => `- ${s}`).join('\n') : '(none)');
@@ -16,6 +19,8 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
   state.leadIdle ??= false;
   state.provider ??= 'claude';
   state.proposals ??= [];
+  state.usage ??= {};
+  state.models ??= {};
   const running = new Map();
 
   const emit = (agent, text) => { log(state, agent, text); saveState(state); onChange(); };
@@ -55,7 +60,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     try {
       const { prompt, cwd } = prepare();
       // tool-use lines are feed-only: push them, skip the disk write (the next real event saves)
-      const h = run({ role: ROLES[role], prompt, cwd, provider: activeProvider(state, providers), onActivity: (a) => { log(state, name(role), a); onChange(); } });
+      const h = run({ role: ROLES[role], prompt, cwd, model: state.models[role], provider: activeProvider(state, providers), onActivity: (a) => { log(state, name(role), a); onChange(); } });
       entry.kill = h.kill;
       running.set(role, entry);
       state.agents[role] = { status: 'working', taskId: entry.taskId };
@@ -64,6 +69,10 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         if (running.get(role) !== entry) return; // stopped by stopAll; recover() already reset the task
         running.delete(role);
         idle(role);
+        if (res.usage) {
+          state.usage[role] = (state.usage[role] ?? 0) + res.usage.tokens;
+          if (task) task.tokens = (task.tokens ?? 0) + res.usage.tokens;
+        }
         try {
           if (res.limit) {
             if (task) { task.status = role === 'reviewer' ? 'review' : 'backlog'; task.reviewing = false; }
@@ -106,22 +115,33 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       const { approved, notes, newTasks } = res.output;
       propose(newTasks, 'reviewer');
       if (!approved) return reject(notes, `rejected T${task.id}`);
-      const m = git.mergeTask(state.folder, task.id, task.title);
-      if (m.ok) {
-        task.status = 'done';
-        task.commit = m.commit;
-        state.leadIdle = false;
-        emit(name('reviewer'), `approved and merged T${task.id} (${m.commit})`);
-        try { git.removeTaskWorktree(state.folder, task.id); } catch {} // merged already; leftovers are harmless
-        return;
-      }
-      // the redo starts fresh from the current agentherd; the approved attempt stays on a side branch
-      const kept = `task-${task.id}-conflict-${task.reviewRounds + 1}`;
-      git.removeTaskWorktree(state.folder, task.id, { keepBranchAs: kept });
-      task.branch = null;
-      reject(`merge conflict: redo on top of current agentherd (previous attempt kept as branch ${kept})`, `T${task.id} approved but has a merge conflict`);
+      merge(task, 'reviewer', 'approved and merged', reject);
     }, (msg) => failTask('reviewer', task, msg, 'review'));
   }
+
+  // onConflict(note, text) decides what a conflict costs the task (a review round)
+  function merge(task, role, verb, onConflict) {
+    const m = git.mergeTask(state.folder, task.id, task.title);
+    if (m.ok) {
+      task.status = 'done';
+      task.commit = m.commit;
+      state.leadIdle = false;
+      emit(name(role), `${verb} T${task.id} (${m.commit})`);
+      try { git.removeTaskWorktree(state.folder, task.id); } catch {} // merged already; leftovers are harmless
+      try { git.deleteConflictBranches(state.folder, [task.id]); } catch {}
+      return;
+    }
+    // the redo starts fresh from the current agentherd; the approved attempt stays on a side branch
+    const kept = `task-${task.id}-conflict-${task.reviewRounds + 1}`;
+    git.removeTaskWorktree(state.folder, task.id, { keepBranchAs: kept });
+    task.branch = null;
+    onConflict(`merge conflict: redo on top of current agentherd (previous attempt kept as branch ${kept})`, `T${task.id} has a merge conflict`);
+  }
+
+  const trivial = (cwd) => {
+    const files = git.changeStats(cwd);
+    return files.length > 0 && (files.every((f) => DOCS_OR_TESTS.test(f.file)) || files.reduce((n, f) => n + f.lines, 0) <= TRIVIAL_LINES);
+  };
 
   function startWorker(role) {
     const task = state.tasks.find((t) => t.status === 'backlog' && t.role === role);
@@ -147,6 +167,14 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         try { git.removeTaskWorktree(state.folder, task.id); } catch {}
         return;
       }
+      if (trivial(cwd)) {
+        return merge(task, role, 'finished and merged (small or docs/tests-only change, no review needed)', (note, text) => {
+          task.reviewRounds++;
+          task.notes.push(note);
+          settle(task, task.reviewRounds >= 3, 'backlog');
+          emit(name(role), `${text} (${task.status}): ${note}`);
+        });
+      }
       task.status = 'review';
       emit(name(role), `finished T${task.id}, ready for review`);
     }, (msg) => failTask(role, task, msg, 'backlog'));
@@ -165,6 +193,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       cwd: git.mainWorktreePath(state.folder),
       prompt: [
         `Goal: ${state.goal}`,
+        `Definition of done: ${state.definitionOfDone || '(none given; judge by the goal)'}`,
         `New messages from the product owner:\n${list(unread.map((m) => m.text))}`,
         `Done tasks:\n${list(of('done').map((t) => t.title))}`,
         `Open tasks (backlog, in progress, in review; do not plan these again):\n${list(of(...OPEN).map((t) => `T${t.id} [${t.role}] ${t.title}`))}`,
@@ -176,7 +205,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       ].join('\n\n'),
     }), (res) => {
       if (!res.ok) return failLead(res.error);
-      const { summary, newTasks, dropTaskIds = [] } = res.output;
+      const { summary, newTasks, dropTaskIds = [], goalReached = false } = res.output;
       for (const m of unread) m.read = true;
       state.proposals.splice(0, proposals.length);
       const drop = state.tasks.filter((t) => ['backlog', 'blocked'].includes(t.status) && dropTaskIds.includes(t.id));
@@ -185,6 +214,12 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       addNew(newTasks, 'lead');
       state.leadIdle = true; // replan only after a task finishes, gets blocked, or the owner writes
       emit(name('lead'), summary || 'planned');
+      // stop spending quota once the work is done; a message or Resume continues
+      if (goalReached && !state.tasks.some((t) => OPEN.includes(t.status))) {
+        state.status = 'paused';
+        state.goalReached = true;
+        emit('agentHerd', 'Goal reached: the team paused. Send a message or press Resume to continue.');
+      }
     }, failLead);
   }
 
@@ -249,5 +284,19 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     return true;
   }
 
-  return { tick, recover, stopAll, running, setMaxAgents, clearBacklog, restartTask };
+  function setModel(role, model) {
+    if (model) state.models[role] = model;
+    else delete state.models[role];
+    emit('agentHerd', `${name(role)} model: ${model || 'default'}`);
+  }
+
+  function setDefinitionOfDone(text) {
+    state.definitionOfDone = text;
+    state.leadIdle = false; // the Lead should re-check the work against it
+    if (state.goalReached) { state.goalReached = false; if (state.status === 'paused') state.status = 'running'; }
+    emit('agentHerd', text ? `definition of done: ${text}` : 'definition of done cleared');
+    tick();
+  }
+
+  return { tick, recover, stopAll, running, setMaxAgents, clearBacklog, restartTask, setModel, setDefinitionOfDone };
 }

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agentHerd · Projects</title>
+<style>
+:root{
+  --bg:#eceff3; --panel:#fff; --ink:#16202c; --mute:#5b6878; --line:#d3d9e1;
+  --accent:#2f5bea; --accent-ink:#fff; --work:#0d8f6b; --warn:#b4570a; --bad:#b3261e; --warnbg:#fff1dc;
+  --sans:ui-sans-serif,-apple-system,"Segoe UI",system-ui,sans-serif;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0f151d; --panel:#18212c; --ink:#e6ebf2; --mute:#93a0b1; --line:#2a3544;
+  --accent:#7d9bff; --accent-ink:#0b1220; --work:#3fd0a1; --warn:#f0a85a; --bad:#ff8a80; --warnbg:#3a2a14;
+}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans)}
+button,input,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{padding:20px 24px 14px;border-bottom:1px solid var(--line)}
+h1{margin:0;font:600 26px/1.2 var(--serif)}
+header p{margin:6px 0 0;color:var(--mute);font-size:13px}
+main{padding:20px 24px;display:grid;gap:24px;grid-template-columns:minmax(0,1fr) 360px;align-items:start}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+h2{margin:0 0 10px;font:600 13px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em;color:var(--mute)}
+.list{display:grid;gap:10px}
+.proj{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;display:grid;gap:6px}
+.proj.on{border-color:var(--work)}
+.top{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.top b{font:600 18px/1.2 var(--serif)}
+.folder{color:var(--mute);font:12px var(--mono);word-break:break-all}
+.goal{margin:0}
+.dod{margin:0;color:var(--mute);font-size:13px}
+.nums{color:var(--mute);font-size:13px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.pill{padding:2px 9px;border-radius:99px;border:1px solid var(--line);font-size:12px;font-weight:600}
+.pill.running{color:var(--work);border-color:var(--work)}
+.pill.paused,.pill.limited{color:var(--warn);border-color:var(--warn)}
+.pill.goal{color:var(--accent);border-color:var(--accent)}
+button,.btn{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;text-decoration:none;font-size:14px}
+button:hover,.btn:hover{border-color:var(--accent)}
+.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+form{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;display:grid;gap:10px}
+label{display:grid;gap:4px;font-size:13px;font-weight:600}
+label span{font-weight:400;color:var(--mute)}
+input,textarea{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 9px;width:100%}
+textarea{min-height:70px;resize:vertical}
+.err{color:var(--bad);font-size:13px;min-height:1em;margin:0}
+.empty{color:var(--mute)}
+#banner{margin:0;padding:10px 24px;background:var(--warnbg);color:var(--warn);font-weight:600;border-bottom:1px solid var(--warn)}
+</style>
+</head>
+<body>
+<header>
+  <h1>agentHerd</h1>
+  <p>Your projects. Only one team runs at a time: starting one stops the others.</p>
+</header>
+<p id="banner" hidden></p>
+<main>
+  <section>
+    <h2>Projects</h2>
+    <div id="list" class="list"><p class="empty">Loading…</p></div>
+  </section>
+  <section>
+    <h2>New project</h2>
+    <form id="new">
+      <label>Folder <span>The full path, for example /Users/you/git/my-app. It must exist.</span>
+        <input id="folder" required placeholder="/Users/you/git/my-app" spellcheck="false" autocomplete="off"></label>
+      <label>What should the team build? <span>Leave empty for a folder with code: the team studies and improves it.</span>
+        <textarea id="goal"></textarea></label>
+      <label>When is it done? <span>Optional. The team pauses once this is met, e.g. "login works, 3 pages, tests pass".</span>
+        <textarea id="dod"></textarea></label>
+      <p id="err" class="err" role="alert"></p>
+      <button class="primary">Start team</button>
+    </form>
+  </section>
+</main>
+<script>
+const $=(id)=>document.getElementById(id);
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+const fmtTokens=(n)=>n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n);
+let busy=false;
+
+async function post(path,body){
+  busy=true;
+  try{
+    const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(j.error||('error '+r.status));
+    return j;
+  }finally{busy=false;load()}
+}
+const flash=(t)=>{$('banner').textContent=t;$('banner').hidden=!t};
+
+function card(p){
+  const on=p.port!==null;
+  const c=el('article','proj'+(on?' on':''));
+  const top=el('div','top');
+  top.append(el('b','',p.name));
+  const pillCls=p.status==='goal reached'?'goal':p.status;
+  top.append(el('span','pill '+pillCls,p.status==='new'?'not started':p.status));
+  c.append(top,el('div','folder',p.folder));
+  if(!p.exists){c.append(el('p','dod','This folder no longer exists.'))}
+  if(p.goal)c.append(el('p','goal',p.goal));
+  if(p.definitionOfDone)c.append(el('p','dod','Done when: '+p.definitionOfDone));
+  if(p.counts){
+    const k=p.counts;
+    c.append(el('div','nums',`${k.backlog} backlog · ${k.in_progress} in progress · ${k.review} in review · ${k.done} done`+(k.blocked?` · ${k.blocked} blocked`:'')+(p.tokens?` · ${fmtTokens(p.tokens)} tokens`:'')));
+  }
+  const a=el('div','acts');
+  if(on){
+    const open=el('a','btn primary','Open dashboard');open.href=`http://localhost:${p.port}`;open.target='_blank';open.rel='noopener';
+    const stop=el('button','','Stop');stop.onclick=()=>post('/api/stop',{folder:p.folder}).catch(e=>flash(e.message));
+    a.append(open,stop);
+  }else if(p.exists){
+    const start=el('button','primary',p.status==='new'?'Start team':'Start');
+    start.onclick=async()=>{
+      start.disabled=true;start.textContent='Starting…';
+      try{const r=await post('/api/start',{folder:p.folder});flash(r.stopped&&r.stopped.length?'Stopped the team in '+r.stopped.join(', ')+'.':'');window.open(`http://localhost:${r.port}`,'_blank','noopener')}
+      catch(e){flash(e.message)}
+    };
+    a.append(start);
+  }
+  if(!on){const f=el('button','','Remove from list');f.title='Only removes it from this list; nothing in the folder is deleted';f.onclick=()=>post('/api/forget',{folder:p.folder}).catch(e=>flash(e.message));a.append(f)}
+  c.append(a);
+  return c;
+}
+
+async function load(){
+  if(busy)return;
+  try{
+    const list=await (await fetch('/api/projects')).json();
+    $('list').replaceChildren(...(list.length?list.map(card):[el('p','empty','No projects yet. Start one on the right, or run agentherd in a project folder.')]));
+  }catch{ $('list').replaceChildren(el('p','empty','The agentHerd home page is not running. Run agentherd hub in a terminal.')) }
+}
+
+$('new').onsubmit=async(e)=>{
+  e.preventDefault();
+  $('err').textContent='';
+  const btn=e.submitter;btn.disabled=true;btn.textContent='Starting…';
+  try{
+    const r=await post('/api/start',{folder:$('folder').value.trim(),goal:$('goal').value,definitionOfDone:$('dod').value});
+    $('new').reset();
+    flash(r.stopped&&r.stopped.length?'Stopped the team in '+r.stopped.join(', ')+'.':'');
+    window.open(`http://localhost:${r.port}`,'_blank','noopener');
+  }catch(err){$('err').textContent=err.message}
+  finally{btn.disabled=false;btn.textContent='Start team'}
+};
+load();
+setInterval(load,3000);
+</script>
+</body>
+</html>

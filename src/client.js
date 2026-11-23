@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { listProjects } from './projects.js';
 
 const daemonPath = new URL('./daemon.js', import.meta.url).pathname;
 const file = (folder) => path.join(folder, '.agentherd', 'daemon.json');
@@ -38,17 +39,34 @@ export async function ensureDaemon(folder) {
 }
 
 // Only one team runs at a time (they share one subscription): stop teams in other folders.
-// Scans the daemon's port range (daemon.js: 4321..4340).
-const PORTS = Array.from({ length: 20 }, (_, i) => 4321 + i);
-export async function stopOtherTeams(folder, ports = PORTS) {
+// Teams are found through the project list (every daemon registers itself), so a test with
+// its own AGENTHERD_HOME never touches the owner's real teams; `ports` scans ports instead.
+export async function stopOtherTeams(folder, ports) {
+  const targets = ports
+    ? ports.map((port) => ({ port }))
+    : listProjects().filter((p) => path.resolve(p.folder) !== path.resolve(folder)).map((p) => readDaemon(p.folder)).filter(Boolean);
   const stopped = [];
-  for (const port of ports) {
+  for (const { port } of targets) {
     const s = await api(port, 'GET', '/api/state').catch(() => null);
     if (!s?.folder || path.resolve(s.folder) === path.resolve(folder)) continue;
     await api(port, 'POST', '/api/control', { action: 'stop' }).catch(() => {});
     stopped.push(s.folder);
   }
   return stopped;
+}
+
+export const HUB_PORT = Number(process.env.AGENTHERD_HUB_PORT ?? 4320);
+
+// the home page server; started once, shared by all projects
+export async function ensureHub() {
+  const up = () => api(HUB_PORT, 'GET', '/api/projects').then((r) => r._status === 200, () => false);
+  if (await up()) return HUB_PORT;
+  spawn(process.execPath, [new URL('./hub.js', import.meta.url).pathname], { detached: true, stdio: 'ignore', env: process.env }).unref();
+  for (let i = 0; i < 50; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (await up()) return HUB_PORT;
+  }
+  throw new Error(`the home page did not start on port ${HUB_PORT}`);
 }
 
 export function api(port, method, urlPath, body) {

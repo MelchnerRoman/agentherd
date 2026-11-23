@@ -14,8 +14,8 @@ export const SCHEMAS = {
   },
   lead: {
     type: 'object',
-    properties: { summary: { type: 'string' }, newTasks, dropTaskIds: { type: 'array', items: { type: 'number' } } },
-    required: ['summary', 'newTasks', 'dropTaskIds'],
+    properties: { summary: { type: 'string' }, newTasks, dropTaskIds: { type: 'array', items: { type: 'number' } }, goalReached: { type: 'boolean' } },
+    required: ['summary', 'newTasks', 'dropTaskIds', 'goalReached'],
   },
 };
 
@@ -26,7 +26,7 @@ const def = (id, name, model, kind, extra) => ({ id, name, model, kind, prompt: 
 const worker = 'Do exactly the task you are given, keep changes focused, and run relevant tests when you can. Report status "done" only if the work is complete and working.';
 
 export const ROLES = Object.fromEntries([
-  def('lead', 'Lead', 'sonnet', 'lead', 'Plan the work: break the goal into small tasks, each about one focused change, assigned to frontend, backend, qa or researcher. Only you create tasks; follow-ups from the other agents reach you as proposals. Act on new messages from the product owner first. Before adding a task, check the done, open and blocked lists and skip anything that overlaps one of them. Never plan tasks that only update docs/TEAM_NOTES.md. Drop blocked tasks that need a person, hardware or another OS instead of replacing them. Use dropTaskIds to remove tasks that are obsolete. When the goal looks done, keep proposing improvements: tests, polish, refactors, docs. Do not edit code yourself.'),
+  def('lead', 'Lead', 'sonnet', 'lead', 'Plan the work: break the goal into small tasks, each about one focused change, assigned to frontend, backend, qa or researcher. Only you create tasks; follow-ups from the other agents reach you as proposals. Act on new messages from the product owner first. Before adding a task, check the done, open and blocked lists and skip anything that overlaps one of them. Never plan tasks that only update docs/TEAM_NOTES.md. Drop blocked tasks that need a person, hardware or another OS instead of replacing them. Use dropTaskIds to remove tasks that are obsolete. Do not edit code yourself. Only plan tasks the agents can finish on their own: they can read and edit files, run npm, npx, node and cargo (tests, builds, scripts), and search and read the web. They have no browser, screen, phone or emulator, cannot click through a UI, install system software, use accounts or secrets, or ask a person; never plan manual checks, visual or device testing, Lighthouse or browser audits. Set goalReached to true only when no tasks are open and the goal (and the definition of done, if given) is fully met; then plan no new tasks and say in summary why it is done. If not, name in summary what is still missing.'),
   def('researcher', 'Researcher', 'haiku', 'worker', 'You investigate the codebase or topic and write findings into files (e.g. docs/TEAM_NOTES.md). Do not change product code. ' + worker),
   def('frontend', 'Frontend dev', 'sonnet', 'worker', 'You build UI and client-side code. ' + worker),
   def('backend', 'Backend dev', 'sonnet', 'worker', 'You build server-side code, data and APIs. ' + worker),

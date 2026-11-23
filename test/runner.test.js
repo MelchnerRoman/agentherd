@@ -79,6 +79,16 @@ test('runAgent with fake claude', async () => {
   assert.equal(r.ok, true);
   assert.equal(r.output.status, 'done');
   assert.deepEqual(seen, ['Edit src/a.js']);
+  assert.deepEqual(r.usage, { tokens: 1125 });
+});
+
+test('runAgent: the owner\'s per-role model wins over the provider profile', async () => {
+  process.env.AGENTHERD_CLAUDE = fake;
+  process.env.FAKE_MODE = 'echo';
+  try {
+    const r = await runAgent({ role: ROLES.qa, prompt: 'x', cwd: process.cwd(), model: 'opus', provider: { env: {}, models: { qa: 'provider-model' } } }).promise;
+    assert.match(r.output.summary, /^opus\|/);
+  } finally { delete process.env.FAKE_MODE; }
 });
 
 test('runAgent uses the provider env and model override', async () => {

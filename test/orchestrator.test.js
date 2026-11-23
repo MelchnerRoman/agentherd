@@ -23,13 +23,18 @@ function setup({ tasks = [], maxAgents = 6, status = 'running', git, providers }
   state.status = status;
   for (const t of tasks) addTask(state, { title: `${t.role} work`, description: 'do it', createdBy: 'test', ...t });
   const calls = [];
-  const run = ({ role, prompt, cwd, provider }) => {
+  const run = ({ role, prompt, cwd, provider, model }) => {
     let resolve;
     const promise = new Promise((r) => { resolve = r; });
-    const c = { role: role.id, prompt, cwd, provider, killed: false };
+    const c = { role: role.id, prompt, cwd, provider, model, killed: false };
     // a worker "doing the work" leaves a change behind unless told not to
+    // a normal-sized change (over the skip-review limit) unless change names a file and its content
     c.resolve = async (res, { change = true } = {}) => {
-      if (change && role.kind === 'worker' && fs.existsSync(cwd)) fs.writeFileSync(path.join(cwd, `work-${calls.indexOf(c)}.txt`), 'w\n');
+      if (change && role.kind === 'worker' && fs.existsSync(cwd)) {
+        const [file, body] = Array.isArray(change) ? change : [`work-${calls.indexOf(c)}.js`, 'w\n'.repeat(20)];
+        fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+        fs.writeFileSync(path.join(cwd, file), body);
+      }
       resolve(res);
       await flush();
     };
@@ -597,4 +602,65 @@ test('restartTask refuses done and unknown tasks', () => {
   state.tasks[0].status = 'done';
   assert.equal(o.restartTask(1), false);
   assert.equal(o.restartTask(99), false);
+});
+
+test('tiny or docs/tests-only changes merge without a review; conflict branches go after merge', async () => {
+  const { state, o, last, count, folder } = setup({ tasks: [{ role: 'qa' }, { role: 'frontend' }, { role: 'backend' }] });
+  execFileSync('git', ['branch', 'task-1-conflict-1', 'agentherd'], { cwd: folder });
+  o.tick();
+  await last('qa').resolve(done(), { change: ['test/a.test.js', 'x\n'.repeat(50)] });
+  await last('frontend').resolve(done(), { change: ['src/b.js', 'one\ntwo\n'] });
+  await last('backend').resolve(done());
+  assert.deepEqual(state.tasks.map((t) => t.status), ['done', 'done', 'review']);
+  assert.ok(state.tasks[0].commit);
+  assert.equal(count('reviewer') <= 1, true);
+  assert.equal(execFileSync('git', ['branch', '--list', 'task-1-conflict-1'], { cwd: folder, encoding: 'utf8' }), '');
+});
+
+test('token usage adds up per role and per task', async () => {
+  const { state, o, last } = setup({ tasks: [{ role: 'frontend' }] });
+  o.tick();
+  await last('frontend').resolve({ ...done(), usage: { tokens: 1200 } });
+  await last('lead').resolve({ ...plan(), usage: { tokens: 300 } });
+  assert.equal(state.usage.frontend, 1200);
+  assert.equal(state.usage.lead, 300);
+  assert.equal(state.tasks[0].tokens, 1200);
+});
+
+test('the owner\'s per-role model is passed to the run', () => {
+  const { state, o, last } = setup({ tasks: [{ role: 'frontend' }] });
+  o.setModel('frontend', 'opus');
+  o.tick();
+  assert.equal(last('frontend').model, 'opus');
+  o.setModel('frontend', '');
+  assert.equal(state.models.frontend, undefined);
+});
+
+test('lead prompt carries the definition of done', () => {
+  const { state, o, last } = setup();
+  state.definitionOfDone = 'login works and tests pass';
+  o.tick();
+  assert.match(last('lead').prompt, /Definition of done: login works and tests pass/);
+});
+
+test('goalReached with nothing open pauses the team; with open tasks it does not', async () => {
+  const { state, o, last } = setup();
+  o.tick();
+  await last('lead').resolve(plan([{ title: 'more', description: 'd', role: 'qa' }]).output && { ok: true, output: { summary: 's', newTasks: [{ title: 'more', description: 'd', role: 'qa' }], dropTaskIds: [], goalReached: true } });
+  assert.equal(state.status, 'running');
+  state.tasks[0].status = 'done';
+  state.leadIdle = false;
+  o.tick();
+  await last('lead').resolve({ ok: true, output: { summary: 'all done', newTasks: [], dropTaskIds: [], goalReached: true } });
+  assert.equal(state.status, 'paused');
+  assert.equal(state.goalReached, true);
+});
+
+test('setDefinitionOfDone wakes the Lead and lifts a goal-reached pause', () => {
+  const { state, o, count } = setup();
+  Object.assign(state, { status: 'paused', goalReached: true, leadIdle: true });
+  o.setDefinitionOfDone('also dark mode');
+  assert.equal(state.status, 'running');
+  assert.equal(state.goalReached, false);
+  assert.equal(count('lead'), 1);
 });

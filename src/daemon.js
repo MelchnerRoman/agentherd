@@ -2,8 +2,10 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadState, saveState, counts, log } from './store.js';
-import { prepareRepo } from './git.js';
+import { prepareRepo, deleteConflictBranches } from './git.js';
 import { createOrchestrator } from './orchestrator.js';
+import { ROLES } from './roles.js';
+import { registerProject } from './projects.js';
 import { defaultProviders, loadProviders, providerEnv, providerList } from './providers.js';
 
 const folder = path.resolve(process.argv[2] ?? '');
@@ -106,13 +108,27 @@ const server = http.createServer(async (req, res) => {
         if (!text) return send(res, 400, { error: 'empty text' });
         state.messages.push({ text, t: Date.now(), read: false });
         state.leadIdle = false;
+        if (state.goalReached) { state.goalReached = false; if (state.status === 'paused') state.status = 'running'; }
         log(state, 'Product owner', text);
         saveState(state);
         push();
         send(res, 200, { ok: true });
         return orch.tick();
       }
-      const { action, maxAgents, provider, taskId } = body;
+      const { action, maxAgents, provider, taskId, definitionOfDone, role, model } = body;
+      if (definitionOfDone !== undefined) {
+        if (typeof definitionOfDone !== 'string' || definitionOfDone.length > 2000) return send(res, 400, { error: 'definitionOfDone must be text up to 2000 characters' });
+        orch.setDefinitionOfDone(definitionOfDone.trim());
+        push();
+        return send(res, 200, { ok: true });
+      }
+      if (role !== undefined) {
+        if (!Object.hasOwn(ROLES, role)) return send(res, 400, { error: 'unknown role' });
+        if (typeof model !== 'string' || !/^[\w.:@/[\]-]{0,100}$/.test(model)) return send(res, 400, { error: 'model must be a model name like sonnet, opus or haiku' });
+        orch.setModel(role, model);
+        push();
+        return send(res, 200, { ok: true });
+      }
       if (action !== undefined && !['pause', 'resume', 'stop', 'clearBacklog', 'restart'].includes(action)) return send(res, 400, { error: 'unknown action' });
       if (action === 'clearBacklog') { const n = orch.clearBacklog(); push(); return send(res, 200, { ok: true, cleared: n }); }
       if (action === 'restart') {
@@ -128,7 +144,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (action === undefined && maxAgents === undefined && provider === undefined) return send(res, 400, { error: 'nothing to do' });
       if (action === 'pause') state.status = 'paused';
-      if (action === 'resume') state.status = 'running';
+      if (action === 'resume') { state.status = 'running'; state.goalReached = false; }
       if (action === 'stop') state.status = 'stopped';
       if (provider !== undefined) {
         state.provider = provider;
@@ -155,6 +171,9 @@ server.on('error', (e) => {
 server.on('listening', () => {
   fs.mkdirSync(path.dirname(daemonFile), { recursive: true });
   fs.writeFileSync(daemonFile, JSON.stringify({ pid: process.pid, port: server.address().port }));
+  try { registerProject(folder); } catch (e) { log(state, 'agentHerd', `could not add this folder to the project list: ${e.message}`); }
+  // side branches of tasks that got merged since are dead weight
+  try { deleteConflictBranches(folder, state.tasks.filter((t) => t.status === 'done').map((t) => t.id)); } catch {}
   orch.recover();
   orch.tick();
   setInterval(() => orch.tick(), 5000);

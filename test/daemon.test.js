@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createState, saveState, loadState, addTask } from '../src/store.js';
 import { readDaemon, ensureDaemon, api, subscribe, stopOtherTeams } from '../src/client.js';
+process.env.AGENTHERD_HOME ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ah-home-')); // never touch the real project list
 
 process.env.AGENTHERD_CLAUDE = new URL('./fake-claude', import.meta.url).pathname;
 const folders = [];
@@ -162,4 +163,27 @@ test('control: clearBacklog and restart', async () => {
   assert.deepEqual(s.tasks.map((t) => [t.id, t.status, t.attempts]), [[3, 'backlog', 0]]);
   assert.equal((await api(port, 'POST', '/api/control', { action: 'restart', taskId: 42 }))._status, 400);
   assert.equal((await api(port, 'POST', '/api/control', { action: 'restart' }))._status, 400);
+});
+
+test('control: definition of done, per-role model; a message lifts a goal-reached pause; folder is registered', async () => {
+  const f = mk();
+  const st = loadState(f);
+  Object.assign(st, { goalReached: true });
+  saveState(st);
+  const { port } = await ensureDaemon(f);
+  assert.equal((await api(port, 'POST', '/api/control', { role: 'reviewer', model: 'haiku' }))._status, 200);
+  assert.equal((await api(port, 'POST', '/api/control', { role: 'nobody', model: 'haiku' }))._status, 400);
+  assert.equal((await api(port, 'POST', '/api/control', { role: 'qa', model: 'rm -rf /' }))._status, 400);
+  assert.equal((await api(port, 'POST', '/api/control', { definitionOfDone: 'x'.repeat(2001) }))._status, 400);
+  let s = await api(port, 'GET', '/api/state');
+  assert.equal(s.models.reviewer, 'haiku');
+  assert.equal(s.goalReached, true);
+  await api(port, 'POST', '/api/message', { text: 'now add dark mode' });
+  s = await api(port, 'GET', '/api/state');
+  assert.equal(s.goalReached, false);
+  assert.equal((await api(port, 'POST', '/api/control', { definitionOfDone: '  tests pass  ' }))._status, 200);
+  s = await api(port, 'GET', '/api/state');
+  assert.equal(s.definitionOfDone, 'tests pass');
+  const list = JSON.parse(fs.readFileSync(path.join(process.env.AGENTHERD_HOME, 'projects.json'), 'utf8'));
+  assert.ok(list.some((p) => p.folder === path.resolve(f)));
 });

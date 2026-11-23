@@ -13,19 +13,23 @@ export function renderView(state, { width, height, disconnected = false }) {
   const working = Object.values(state.agents).filter((a) => a.status === 'working').length;
   const status = state.status === 'limited'
     ? `paused – usage limit, resumes ${state.resumeAt ? hhmm(state.resumeAt) : '?'}`
-    : state.status;
+    : state.goalReached ? 'goal reached – paused (type a message or /resume to continue)' : state.status;
+  const tok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n ?? 0));
+  const total = Object.values(state.usage ?? {}).reduce((a, b) => a + b, 0);
   const provider = state.provider || state.providerLabel;
   const lines = [
     `agentHerd · ${path.basename(state.folder)} · ${disconnected ? 'lost connection to the team, reconnecting…' : status} · agents ${working}/${state.maxAgents}${provider ? ` · provider ${provider}` : ''}`,
-    `Backlog ${c.backlog} · In progress ${c.in_progress} · Review ${c.review} · Done ${c.done} · Blocked ${c.blocked}`,
+    `Backlog ${c.backlog} · In progress ${c.in_progress} · Review ${c.review} · Done ${c.done} · Blocked ${c.blocked}${total ? ` · ${tok(total)} tokens` : ''}`,
+    ...(state.definitionOfDone ? [`Done when: ${state.definitionOfDone}`] : []),
   ];
   const nameW = Math.max(...Object.values(ROLES).map((r) => r.name.length));
   for (const [id, r] of Object.entries(ROLES)) {
     const a = state.agents[id] ?? { status: 'idle' };
     const t = a.status === 'working' && state.tasks.find((x) => x.id === a.taskId);
+    const extra = `${state.models?.[id] ? ` [${state.models[id]}]` : ''}${state.usage?.[id] ? ` ${tok(state.usage[id])}` : ''}`;
     lines.push(a.status === 'working'
-      ? `● ${r.name.padEnd(nameW)}  ${t ? `T${t.id} ${t.title}` : 'working'}`
-      : `○ ${r.name.padEnd(nameW)}  idle`);
+      ? `● ${r.name.padEnd(nameW)}${extra}  ${t ? `T${t.id} ${t.title}` : 'working'}`
+      : `○ ${r.name.padEnd(nameW)}${extra}  idle`);
   }
   const feed = Math.max(0, height - lines.length - 2);
   const act = feed ? state.activity.slice(-feed) : [];
@@ -33,7 +37,7 @@ export function renderView(state, { width, height, disconnected = false }) {
   return lines.map((l) => clip(l, width)).join('\n');
 }
 
-const HELP = 'Type a wish for the team, or: /pause /resume /stop /tasks /task <id> /agents <n> /restart <id> /clear /provider [name] /web /quit /help';
+const HELP = 'Type a wish for the team, or: /pause /resume /stop /tasks /task <id> /agents <n> /restart <id> /clear /done <text> /model <role> <name|default> /provider [name] /hub /web /quit /help';
 
 export function tasksText(state) {
   const out = [];
@@ -116,6 +120,17 @@ export function startTui(port, folder) {
         const e = await post('/api/control', { action: 'stop' });
         return e ? say(e) : detach('Team stopped.');
       }
+      case '/done': {
+        const text = line.slice('/done'.length).trim();
+        return say((await post('/api/control', { definitionOfDone: text })) ?? (text ? `Definition of done set: ${text}` : 'Definition of done cleared.'));
+      }
+      case '/model': {
+        const [, role, model] = line.split(/\s+/);
+        if (!role || !model) return say(`Usage: /model <${Object.keys(ROLES).join('|')}> <haiku|sonnet|opus|fable|default>`);
+        const m = model === 'default' ? '' : model;
+        return say((await post('/api/control', { role, model: m })) ?? `${role} now uses ${m || 'its default model'}.`);
+      }
+      case '/hub': openUrl('http://localhost:4320'); return say('Opening the home page at http://localhost:4320');
       case '/clear': return say((await post('/api/control', { action: 'clearBacklog' })) ?? 'Backlog cleared.');
       case '/restart': {
         const id = Number(String(arg ?? '').replace(/^T/i, ''));

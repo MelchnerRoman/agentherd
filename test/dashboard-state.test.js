@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createState, addTask, log, saveState } from '../src/store.js';
 import { readDaemon, ensureDaemon, api } from '../src/client.js';
+process.env.AGENTHERD_HOME ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ah-home-')); // never touch the real project list
 
 process.env.AGENTHERD_CLAUDE = new URL('./fake-claude', import.meta.url).pathname;
 let folder;

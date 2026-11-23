@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { loadState, createState } from '../src/store.js';
-import { ensureDaemon, readDaemon, api, stopOtherTeams } from '../src/client.js';
+import { ensureDaemon, ensureHub, readDaemon, api, stopOtherTeams } from '../src/client.js';
 import { startTui, openUrl } from '../src/tui.js';
 
 const folder = process.cwd();
@@ -13,12 +13,15 @@ Usage:
   agentherd         start (or attach to) the team and watch it live
   agentherd stop    stop the team
   agentherd web     open the web dashboard
+  agentherd hub     open the home page: all projects, start/stop/switch
   agentherd help    show this text`;
 
 const [cmd] = process.argv.slice(2);
 const startTeam = async () => {
   for (const f of await stopOtherTeams(folder)) console.log(`Stopped the team in ${f} (only one team runs at a time).`);
-  return ensureDaemon(folder);
+  const d = await ensureDaemon(folder);
+  await ensureHub().catch(() => {}); // the dashboard links to it; a team works without it
+  return d;
 };
 
 try {
@@ -32,6 +35,8 @@ try {
       try { await api(d.port, 'POST', '/api/control', { action: 'stop' }); console.log('Team stopped.'); }
       catch { fs.rmSync(path.join(folder, '.agentherd', 'daemon.json'), { force: true }); console.log('not running'); }
     }
+  } else if (cmd === 'hub') {
+    openUrl(`http://localhost:${await ensureHub()}`);
   } else if (cmd === 'web') {
     const { port } = await startTeam();
     openUrl(`http://localhost:${port}`);
@@ -50,8 +55,9 @@ try {
         goal = a.trim();
         if (!goal && existingCode) goal = 'Understand this codebase and improve it';
       }
+      const dod = await Promise.race([eof, rl.question('When is it done? (optional, e.g. "login works, 3 pages, tests pass"; the team pauses once it is met. Leave empty to let the Lead judge)\n> ')]);
       rl.close();
-      createState(folder, { goal, existingCode });
+      createState(folder, { goal, existingCode, definitionOfDone: (dod ?? '').trim() });
     }
     const { port } = await startTeam();
     startTui(port, folder);

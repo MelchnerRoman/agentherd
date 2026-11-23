@@ -22,7 +22,9 @@ cd your-project
 agentherd
 ```
 
-The first time, it asks what the team should build (an idea, a direction, or empty to have them study the existing code and improve it). In an empty folder, an empty answer asks again, since there is no code to study. Then you see a live view: the project status, the task board, and what each agent is doing. The team keeps working in the background if you close the terminal; run `agentherd` again to re-attach.
+The first time, it asks what the team should build (an idea, a direction, or empty to have them study the existing code and improve it), then **when it is done** (optional, e.g. "login works, 3 pages, tests pass"). In an empty folder, an empty goal asks again, since there is no code to study.
+
+When the Lead finds the goal reached (all points of the definition of done met, or the goal itself if you gave none) and nothing is open, the team **pauses with "goal reached"** so it stops using tokens. Send a message ("now add dark mode") or press Resume to keep going. Then you see a live view: the project status, the task board, and what each agent is doing. The team keeps working in the background if you close the terminal; run `agentherd` again to re-attach.
 
 Type a sentence at the prompt to send a wish to the team ("add dark mode"). Slash commands:
 
@@ -32,12 +34,19 @@ Type a sentence at the prompt to send a wish to the team ("add dark mode"). Slas
 | `/agents N` | allow at most N agents at once (1 to 6) |
 | `/restart ID` | put a task (blocked, stuck or running) back in the backlog with fresh attempts; its work so far is kept |
 | `/clear` | remove every task waiting in the backlog |
+| `/done <text>` | set the definition of done (`/done` alone clears it) |
+| `/model <role> <name>` | pick the model for one role, e.g. `/model reviewer haiku`; `default` goes back |
+| `/hub` | open the home page with all projects |
 | `/tasks` | list all tasks |
 | `/task <id>` | show one task (e.g. `/task 3`) |
 | `/web` | open the dashboard in your browser |
 | `/stop` | stop the team and its background process |
 | `/quit` | leave the view, the team keeps working |
 | `/help` | list the commands |
+
+## Home page
+
+`agentherd hub` opens http://localhost:4320: every project agentHerd has run in, with its status, task counts and tokens used. Start, stop and switch teams there, or start a new project from a folder path, a goal and a definition of done. Only one team runs at a time; starting one stops the others. The dashboard of each project links back to it ("All projects"). Each project's dashboard also has a model picker per agent, the definition of done, and token counts per agent and task.
 
 From the shell: `agentherd stop` stops the team, `agentherd web` opens the dashboard (port 4321, or the next free one up to 4340; it only answers requests addressed to `localhost` or `127.0.0.1`), `agentherd help` shows usage. If the dashboard loses its connection it retries for about 13 seconds before showing "Team stopped", and reloads by itself when the team comes back.
 
@@ -52,6 +61,10 @@ git merge agentherd
 ## Quota tips
 
 - Use `/agents 2` (or 1) to spend your subscription more slowly. Each role runs one agent, so the limit only matters when several roles have work; raising it asks the Lead to plan more in parallel.
+- Agents start lean: only the tools they may use, without your own plugins, hooks, skills or MCP servers (about 9k instead of 31k tokens of context per run).
+- Small changes (5 lines or fewer) and changes that only touch docs or tests merge without a review.
+- Put a cheaper model on a busy role, e.g. `/model reviewer haiku`.
+- The dashboard shows tokens per agent and per task, and the home page per project.
 - When a usage limit is hit, the team pauses, puts the task back, and resumes at the reset time the CLI reports (otherwise after about 15 minutes).
 - If another provider is configured, `/provider <name>` switches to it without restarting the team.
 
@@ -129,7 +142,9 @@ Switch with `/provider <name>` in the terminal view or the Provider menu in the 
 
 ## Where state lives
 
-In `.agentherd/` inside your project (state, daemon info, agent worktrees). It is added to `.git/info/exclude`, so git ignores it.
+In `.agentherd/` inside your project (state, daemon info, agent worktrees). It is added to `.git/info/exclude`, so git ignores it. The list of projects for the home page is `~/.agentherd/projects.json`.
+
+Branches: each task works on `task-N`, which is deleted once it is merged into `agentherd`. A task that hit a merge conflict leaves its approved attempt on `task-N-conflict-R`; those are deleted once the task is merged after all. Tasks you or the Lead drop keep their `task-N` branch, so no work is lost.
 
 ## Reset
 

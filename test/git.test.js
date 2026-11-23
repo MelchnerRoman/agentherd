@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { prepareRepo, mainWorktreePath, taskWorktree, commitAll, diffVsIntegration, mergeTask, removeTaskWorktree, commitsAhead } from '../src/git.js';
+import { prepareRepo, mainWorktreePath, taskWorktree, commitAll, diffVsIntegration, mergeTask, removeTaskWorktree, commitsAhead, changeStats, deleteConflictBranches } from '../src/git.js';
 
 const ID = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
 const git = (cwd, ...args) => execFileSync('git', [...ID, ...args], { cwd, encoding: 'utf8' }).trim();
@@ -251,4 +251,26 @@ test('after reset the next run starts task-1 from a fresh branch, not the stale 
   assert.notEqual(git(f, 'rev-parse', 'task-1'), staleSha);
   assert.equal(git(f, 'rev-parse', 'task-1'), git(f, 'rev-parse', 'agentherd'));
   assert.equal(fs.existsSync(path.join(fresh, 'stale.txt')), false);
+});
+
+test('changeStats lists changed files with added+removed lines', () => {
+  const f = tmp();
+  prepareRepo(f);
+  const t = taskWorktree(f, 1);
+  fs.mkdirSync(path.join(t, 'docs'));
+  fs.writeFileSync(path.join(t, 'docs', 'a.md'), 'one\ntwo\n');
+  fs.writeFileSync(path.join(t, 'bin.dat'), Buffer.from([0, 1, 2, 0]));
+  commitAll(t, 'w');
+  const s = Object.fromEntries(changeStats(t).map((c) => [c.file, c.lines]));
+  assert.equal(s['docs/a.md'], 2);
+  assert.equal(s['bin.dat'], Infinity);
+});
+
+test('deleteConflictBranches removes only conflict branches of the given tasks', () => {
+  const f = tmp();
+  prepareRepo(f);
+  for (const b of ['task-3-conflict-1', 'task-3-conflict-2', 'task-4-conflict-1', 'task-3']) git(f, 'branch', b, 'agentherd');
+  deleteConflictBranches(f, [3]);
+  const left = git(f, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/task-*').split('\n').sort();
+  assert.deepEqual(left, ['task-3', 'task-4-conflict-1']);
 });

@@ -85,3 +85,21 @@ export function removeTaskWorktree(folder, taskId, { keepBranchAs } = {}) {
   if (keepBranchAs === undefined) run(folder, 'branch', '-D', branch);
   else if (keepBranchAs !== branch) run(folder, 'branch', '-m', branch, keepBranchAs);
 }
+
+// files changed vs agentherd, with added+removed line counts (binary files count as Infinity)
+export function changeStats(dir) {
+  const out = run(dir, 'diff', '--numstat', 'agentherd...HEAD');
+  return out ? out.split('\n').map((l) => {
+    const [a, d, ...f] = l.split('\t');
+    return { file: f.join('\t'), lines: a === '-' ? Infinity : Number(a) + Number(d) };
+  }) : [];
+}
+
+// side branches a task left after merge conflicts; worthless once the task is merged
+export function deleteConflictBranches(folder, taskIds) {
+  const ids = new Set(taskIds.map(String));
+  for (const b of run(folder, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/task-*').split('\n')) {
+    const m = /^task-(\d+)-conflict-\d+$/.exec(b);
+    if (m && ids.has(m[1])) ok(folder, 'branch', '-D', b);
+  }
+}

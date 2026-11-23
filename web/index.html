@@ -48,6 +48,12 @@ h2{margin:0 0 10px;font:600 16px/1 var(--sans)}
 .agent .st{font-size:13px;color:var(--mute)}
 .agent.working .st{color:var(--work);font-weight:600}
 .agent .tt{font-size:13px;margin-top:4px;overflow-wrap:anywhere}
+.agent .ft{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;font-size:12px;color:var(--mute)}
+.agent .ft select{padding:2px 4px;font-size:12px}
+.pill.goal{color:var(--accent);border-color:var(--accent)}
+a.btn{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 12px;text-decoration:none;color:inherit}
+a.btn:hover{border-color:var(--accent)}
+#doneline{margin:4px 0 0;font-size:13px}
 .board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 @media(max-width:700px){.board{grid-template-columns:1fr}}
 .col{background:color-mix(in srgb,var(--panel) 55%,transparent);border:1px solid var(--line);border-radius:6px;padding:8px;min-height:90px}
@@ -83,8 +89,9 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
 </head>
 <body>
 <header>
-  <div class="goal"><h1 id="goal">Connecting to the team…</h1><p id="folder"></p></div>
+  <div class="goal"><h1 id="goal">Connecting to the team…</h1><p id="doneline" hidden></p><p id="folder"></p></div>
   <div class="controls">
+    <a class="btn" href="http://localhost:4320" title="All projects: start, stop and switch">All projects</a>
     <span id="status" class="pill"></span>
     <button id="pause">Pause</button>
     <button id="resume" class="primary">Resume</button>
@@ -111,6 +118,11 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
       <textarea id="msg" placeholder="Tell the Lead what you want next. Cmd+Enter sends."></textarea>
       <div class="send"><span id="sent"></span><button id="send" class="primary">Send</button></div>
     </section>
+    <section>
+      <h2>Definition of done</h2>
+      <textarea id="dod" placeholder="When is the goal reached? e.g. login works, 3 pages, tests pass. The team pauses once it is met."></textarea>
+      <div class="send"><span id="dodsaved"></span><button id="dodsave">Save</button></div>
+    </section>
     <section><h2>Activity</h2><ul id="feed" class="feed"></ul></section>
   </aside>
 </main>
@@ -123,6 +135,9 @@ let S=null, selected=null, stopped=false, down=false, flashT, providerSig='';
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 const time=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
 const taskById=id=>S.tasks.find(t=>t.id===id);
+const fmtTokens=n=>n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
+const MODELS=[['','Default model'],['haiku','Haiku'],['sonnet','Sonnet'],['opus','Opus'],['fable','Fable']];
+const agentEls={};
 
 function flash(m){const c=$('conn');c.hidden=false;c.textContent=m;clearTimeout(flashT);flashT=setTimeout(()=>{if(!down)c.hidden=true},8000)}
 
@@ -162,7 +177,7 @@ function renderDetail(){
   const row=(k,v)=>{if(v===null||v===undefined||v==='')return;dl.append(el('dt','',k),el('dd','',String(v)))};
   row('Role',ROLES[t.role]||t.role);row('Status',t.status.replace('_',' ')+(t.reviewing?' (being reviewed)':''));
   row('Created by',t.createdBy);row('Attempts',t.attempts);row('Review rounds',t.reviewRounds);
-  row('Branch',t.branch);row('Commit',t.commit);
+  row('Branch',t.branch);row('Commit',t.commit);row('Tokens',t.tokens?fmtTokens(t.tokens):null);
   d.append(dl);
   if(t.status!=='done'){const r=el('button','','Restart task');r.title='Back to the backlog with fresh attempts; work so far is kept';r.onclick=()=>post('/api/control',{action:'restart',taskId:t.id});d.append(r)}
   if(t.notes&&t.notes.length){d.append(el('b','','Notes'));const ul=el('ul');t.notes.forEach(n=>ul.append(el('li','',n)));d.append(ul)}
@@ -171,8 +186,11 @@ function renderDetail(){
 function render(){
   const s=S;
   $('goal').textContent=s.goal||'No goal set';
-  $('folder').textContent=s.folder+(s.existingCode?' (existing code)':'');
-  const st=$('status');st.textContent=s.status;st.className='pill '+s.status;
+  const total=Object.values(s.usage||{}).reduce((a,b)=>a+b,0);
+  $('folder').textContent=s.folder+(s.existingCode?' (existing code)':'')+(total?' · '+fmtTokens(total)+' tokens used':'');
+  $('doneline').hidden=!s.definitionOfDone;$('doneline').textContent='Done when: '+(s.definitionOfDone||'');
+  if(document.activeElement!==$('dod')&&!$('dod').dataset.dirty)$('dod').value=s.definitionOfDone||'';
+  const st=$('status');st.textContent=s.goalReached?'goal reached':s.status;st.className='pill '+(s.goalReached?'goal':s.status);
   $('pause').disabled=s.status!=='running';
   $('resume').disabled=s.status==='running'||s.status==='stopped';
   if(document.activeElement!==$('max'))$('max').value=s.maxAgents;
@@ -181,17 +199,31 @@ function render(){
   if(psig!==providerSig){providerSig=psig;pv.replaceChildren();for(const p of plist)pv.append(new Option(p.label,p.name));}
   if(document.activeElement!==pv)pv.value=s.provider||'claude';
   const bn=$('banner');
-  bn.hidden=s.status!=='limited';
-  if(!bn.hidden)bn.textContent='Usage limit reached. The team resumes'+(s.resumeAt?' at '+new Date(s.resumeAt).toLocaleTimeString():' soon')+'.';
+  bn.hidden=s.status!=='limited'&&!s.goalReached;
+  if(s.status==='limited')bn.textContent='Usage limit reached. The team resumes'+(s.resumeAt?' at '+new Date(s.resumeAt).toLocaleTimeString():' soon')+'.';
+  else if(s.goalReached)bn.textContent='Goal reached: the team paused so it stops using tokens. Send a message or press Resume to keep going.';
 
-  const ag=$('agents');ag.replaceChildren();
+  const ag=$('agents');
   for(const [id,name] of Object.entries(ROLES)){
+    let e=agentEls[id];
+    if(!e){
+      e=agentEls[id]={card:el('div','agent'),st:el('span','st'),tt:el('div','tt'),tok:el('span'),model:el('select')};
+      e.model.title='Model for the '+name;
+      e.model.onchange=()=>post('/api/control',{role:id,model:e.model.value});
+      const ft=el('div','ft');ft.append(e.tok,e.model);
+      e.card.append(el('b','',name),e.st,e.tt,ft);ag.append(e.card);
+    }
     const a=s.agents[id]||{status:'idle'},w=a.status==='working',t=w&&a.taskId!=null?taskById(a.taskId):null;
-    const c=el('div','agent'+(w?' working':''));
-    c.append(el('b','',name),el('span','st',w?'Working':'Idle'));
-    if(t)c.append(el('div','tt','#'+t.id+' '+t.title));
-    else if(id==='lead'&&!w&&s.leadIdle)c.append(el('div','tt','Waiting for your next message'));
-    ag.append(c);
+    e.card.className='agent'+(w?' working':'');
+    e.st.textContent=w?'Working':'Idle';
+    e.tt.textContent=t?'#'+t.id+' '+t.title:(id==='lead'&&!w&&s.leadIdle?'Waiting for a finished task or your next message':'');
+    e.tok.textContent=fmtTokens((s.usage||{})[id])+' tokens';
+    const cur=(s.models||{})[id]||'';
+    if(document.activeElement!==e.model){
+      const opts=MODELS.some(([v])=>v===cur)?MODELS:[...MODELS,[cur,cur]];
+      if(e.model.options.length!==opts.length){e.model.replaceChildren(...opts.map(([v,l])=>new Option(l,v)))}
+      e.model.value=cur;
+    }
   }
 
   const bd=$('board');bd.replaceChildren();
@@ -257,6 +289,8 @@ async function send(){
   if(await post('/api/message',{text})){$('msg').value='';$('sent').textContent='Sent to the Lead'}
 }
 $('send').onclick=send;
+$('dod').oninput=()=>{$('dod').dataset.dirty='1';$('dodsaved').textContent=''};
+$('dodsave').onclick=async()=>{if(await post('/api/control',{definitionOfDone:$('dod').value})){delete $('dod').dataset.dirty;$('dodsaved').textContent='Saved. The Lead checks the work against it.'}};
 $('msg').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();send()}};
 connect();
 </script>

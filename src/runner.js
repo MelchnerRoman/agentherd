@@ -98,9 +98,17 @@ export function limitResetAt(text, now = Date.now()) {
   }
 }
 
-export function runAgent({ role, prompt, cwd, onActivity, provider }) {
+// tokens the run processed (cache reads included: they count against the quota too)
+export const usageOf = (r) => {
+  const u = r?.usage;
+  if (!u) return null;
+  return { tokens: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.output_tokens || 0) };
+};
+
+// model: the owner's per-role pick; it wins over the provider profile and the role default
+export function runAgent({ role, prompt, cwd, onActivity, provider, model: picked }) {
   const env = provider ? providerEnv(provider) : { ...process.env };
-  const model = provider ? providerModel(provider, role) : role.model;
+  const model = picked || (provider ? providerModel(provider, role) : role.model);
   const child = spawn(process.env.AGENTHERD_CLAUDE ?? 'claude', buildArgs(role, prompt, model), { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
@@ -117,7 +125,8 @@ export function runAgent({ role, prompt, cwd, onActivity, provider }) {
     lines.forEach(handle);
   });
   child.stderr.on('data', (d) => { stderr += d; });
-  const promise = new Promise((resolve) => {
+  const promise = new Promise((done) => {
+    const resolve = (r) => { const usage = usageOf(result); done(usage ? { ...r, usage } : r); };
     child.on('error', (e) => resolve({ ok: false, error: e.message }));
     child.on('close', (code) => {
       if (buf) handle(buf);

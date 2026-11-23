@@ -22,9 +22,9 @@ export function saveState(state) {
   fs.renameSync(file + '.tmp', file);
 }
 
-export function createState(folder, { goal, existingCode }) {
+export function createState(folder, { goal, existingCode, definitionOfDone = '' }) {
   const state = {
-    folder, goal, existingCode, provider: 'claude',
+    folder, goal, definitionOfDone, existingCode, provider: 'claude',
     status: 'running', resumeAt: null, maxAgents: 6, nextId: 1,
     tasks: [], messages: [], activity: [],
     agents: Object.fromEntries(ROLES.map((r) => [r, { status: 'idle', taskId: null }])),
