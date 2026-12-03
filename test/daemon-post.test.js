@@ -52,12 +52,14 @@ test('POST endpoint validation and acceptance', async () => {
   assert.equal((await post(port, '/api/control', JSON.stringify({ action: 'x'.repeat(70 * 1024) }))).status, 413);
 
   // missing / invalid fields: message
-  for (const b of [{}, { text: '' }, { text: '   ' }, { text: 5 }, { text: null }, { text: ['a'] }, { other: 'x' }]) {
+  for (const b of [{}, { text: '' }, { text: '   ' }, { text: 5 }, { text: null }, { text: ['a'] }, { other: 'x' },
+    { text: 'hi', role: 'reviewer' }, { text: 'hi', role: 'nope' }, { text: 'hi', role: 123 }]) {
     assert.equal((await post(port, '/api/message', b)).status, 400, JSON.stringify(b));
   }
   // missing / invalid fields: control
   for (const b of [{}, { action: 'explode' }, { action: 5 }, { maxAgents: 0 }, { maxAgents: 7 }, { maxAgents: 2.5 }, { maxAgents: '3' }, { maxAgents: null },
-    { provider: 5 }, { provider: 'nope' }, { provider: null }, { provider: '' }, { provider: 'needsEnv' }]) {
+    { provider: 5 }, { provider: 'nope' }, { provider: null }, { provider: '' }, { provider: 'needsEnv' },
+    { runBudgetUsd: -1 }, { runBudgetUsd: 101 }, { runBudgetUsd: '0.5' }]) {
     assert.equal((await post(port, '/api/control', b)).status, 400, JSON.stringify(b));
   }
   // rejected requests changed nothing
@@ -71,6 +73,18 @@ test('POST endpoint validation and acceptance', async () => {
   assert.equal(ok.status, 200);
   assert.deepEqual(JSON.parse(ok.body), { ok: true });
   assert.equal((await state()).messages[0].text, 'hello');
+  const direct = await post(port, '/api/message', { text: '@frontend fix header spacing' });
+  assert.equal(direct.status, 200);
+  const dj = JSON.parse(direct.body);
+  assert.equal(dj.ok, true);
+  assert.equal(dj.routed, 'frontend');
+  assert.equal(typeof dj.taskId, 'number');
+  const explicit = await post(port, '/api/message', { text: 'add parser tests', role: 'qa' });
+  assert.equal(explicit.status, 200);
+  assert.equal(JSON.parse(explicit.body).routed, 'qa');
+  st = await state();
+  assert.equal(st.messages.length, 1); // direct worker tasks did not go to Lead messages
+  assert.equal(st.tasks.filter((t) => t.isolated).length, 2);
   for (const m of [1, 6]) {
     assert.equal((await post(port, '/api/control', { maxAgents: m })).status, 200);
     assert.equal((await state()).maxAgents, m);
@@ -85,6 +99,10 @@ test('POST endpoint validation and acceptance', async () => {
   st = await state();
   assert.equal(st.status, 'running');
   assert.equal(st.maxAgents, 2);
+  assert.equal((await post(port, '/api/control', { runBudgetUsd: 0.75 })).status, 200);
+  assert.equal((await state()).runBudgetUsd, 0.75);
+  assert.equal((await post(port, '/api/control', { runBudgetUsd: null })).status, 200);
+  assert.equal((await state()).runBudgetUsd, undefined);
   assert.equal((await post(port, '/api/control', { action: 'pause' })).status, 200);
   assert.equal((await state()).status, 'paused');
 });

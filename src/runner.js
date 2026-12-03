@@ -3,26 +3,50 @@ import { SCHEMAS } from './roles.js';
 import { providerEnv, providerModel } from './providers.js';
 
 // Agents pipe output through cat/head/tail/grep; in dontAsk mode one unlisted part denies the whole command.
-const READ_ONLY = ['Read', 'Glob', 'Grep', 'Bash(git log*)', 'Bash(git diff*)', 'Bash(git status*)',
+// Lead and Reviewer have repo snapshots / diffs pre-injected, so dropping Bash saves ~1.2k schema tokens/turn.
+const READ_FILES = ['Read', 'Glob', 'Grep'];
+const LEAD_TOOLS = READ_FILES;
+const REVIEWER_TOOLS = READ_FILES;
+const READ_ONLY = [...READ_FILES, 'Bash(git log*)', 'Bash(git diff*)', 'Bash(git status*)',
   'Bash(ls *)', 'Bash(cat *)', 'Bash(head *)', 'Bash(tail *)', 'Bash(grep *)', 'Bash(wc *)', 'Bash(sed -n *)'];
-const WORKER_TOOLS = [...READ_ONLY, 'Edit', 'Write', 'Bash(npm *)', 'Bash(npx *)', 'Bash(node *)', 'Bash(cargo *)', 'WebSearch', 'WebFetch'];
+const CODE_WORKER_TOOLS = [...READ_ONLY, 'Edit', 'Write', 'Bash(npm *)', 'Bash(npx *)', 'Bash(node *)', 'Bash(cargo *)'];
+const WEB_TOOLS = ['WebSearch', 'WebFetch'];
 
-// Only load the tools an agent may use, and none of the user's MCP servers, skills,
-// plugins or hooks: that cut each run's starting context from ~31k to ~9k tokens.
-const LEAN = ['--strict-mcp-config', '--disable-slash-commands', '--setting-sources', 'project,local'];
+// Minimal headless runs: no user MCP servers, skills, plugins, hooks, chrome, or session files.
+// Replacing the interactive default system prompt via --system-prompt also avoids ~6k tokens
+// of irrelevant CLI boilerplate per turn and keeps the prompt prefix cache-stable across worktrees.
+const LEAN = [
+  '--strict-mcp-config',
+  '--disable-slash-commands',
+  '--setting-sources', 'project,local',
+  '--no-session-persistence',
+  '--no-chrome',
+];
+const LOOP_LIMIT = 5;
+const CYCLE_LIMIT = 5;
 
-export function buildArgs(role, prompt, model = role.model) {
-  const allowed = role.kind === 'worker' ? WORKER_TOOLS : READ_ONLY;
+export function toolsFor(role, { needsWeb = false, noTools = false } = {}) {
+  if (noTools) return [];
+  if (role.id === 'reviewer') return REVIEWER_TOOLS;
+  if (role.id === 'lead') return LEAD_TOOLS;
+  if (role.id === 'researcher' || needsWeb) return [...CODE_WORKER_TOOLS, ...WEB_TOOLS];
+  return CODE_WORKER_TOOLS;
+}
+
+export function buildArgs(role, prompt, model = role.model, { effort = role.effort, needsWeb = false, noTools = false, maxBudgetUsd } = {}) {
+  const allowed = toolsFor(role, { needsWeb, noTools });
   return [
     ...LEAN,
-    '--tools', [...new Set(allowed.map((t) => t.replace(/\(.*/, '')))].join(','),
+    '--tools', allowed.length ? [...new Set(allowed.map((t) => t.replace(/\(.*/, '')))].join(',') : '',
     '-p', prompt,
     '--model', model,
+    ...(effort ? ['--effort', effort] : []),
+    ...(typeof maxBudgetUsd === 'number' && maxBudgetUsd > 0 ? ['--max-budget-usd', String(maxBudgetUsd)] : []),
     '--output-format', 'stream-json', '--verbose',
     '--json-schema', JSON.stringify(SCHEMAS[role.kind]),
-    '--append-system-prompt', role.prompt,
+    '--system-prompt', role.prompt,
     '--permission-mode', 'dontAsk',
-    '--allowedTools', ...allowed,
+    ...(allowed.length ? ['--allowedTools', ...allowed] : []),
   ];
 }
 
@@ -102,20 +126,67 @@ export function limitResetAt(text, now = Date.now()) {
 export const usageOf = (r) => {
   const u = r?.usage;
   if (!u) return null;
-  return { tokens: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.output_tokens || 0) };
+  const input = u.input_tokens || 0;
+  const cacheWrite = u.cache_creation_input_tokens || 0;
+  const cacheRead = u.cache_read_input_tokens || 0;
+  const output = u.output_tokens || 0;
+  return {
+    tokens: input + cacheWrite + cacheRead + output,
+    input,
+    cacheWrite,
+    cacheRead,
+    output,
+    ...(typeof r.total_cost_usd === 'number' ? { costUsd: r.total_cost_usd } : {}),
+  };
 };
 
-// model: the owner's per-role pick; it wins over the provider profile and the role default
-export function runAgent({ role, prompt, cwd, onActivity, provider, model: picked }) {
+function isPingPong(recent) {
+  const len = CYCLE_LIMIT * 2;
+  if (recent.length < len) return false;
+  const start = recent.length - len;
+  const a = recent[start], b = recent[start + 1];
+  if (a === b) return false;
+  for (let i = 2; i < len; i++) {
+    if (recent[start + i] !== (i % 2 === 0 ? a : b)) return false;
+  }
+  return true;
+}
+
+// model: the owner's per-role pick; it wins over the provider profile and suggested/role model
+export function runAgent({ role, prompt, cwd, onActivity, provider, model: picked, suggestedModel, effort, needsWeb = false, noTools = false, maxToolCalls = 0, maxBudgetUsd }) {
   const env = provider ? providerEnv(provider) : { ...process.env };
-  const model = picked || (provider ? providerModel(provider, role) : role.model);
-  const child = spawn(process.env.AGENTHERD_CLAUDE ?? 'claude', buildArgs(role, prompt, model), { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const model = picked || (provider ? providerModel(provider, role, suggestedModel) : (suggestedModel || role.model));
+  const eff = provider?.env?.CLAUDE_CODE_EFFORT_LEVEL ? undefined : (effort ?? role.effort);
+  const child = spawn(
+    process.env.AGENTHERD_CLAUDE ?? 'claude',
+    buildArgs(role, prompt, model, { effort: eff, needsWeb, noTools, maxBudgetUsd }),
+    { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
-  let killed = false, buf = '', stderr = '', result = null;
+  let killed = false, loopReason = null, lastAct = '', repeats = 0, toolCalls = 0, buf = '', stderr = '', result = null;
+  const recent = [];
+  const stopFor = (reason) => {
+    if (loopReason) return;
+    loopReason = reason;
+    child.kill('SIGTERM');
+  };
   const handle = (line) => {
     const p = parseLine(line);
-    if (p.activity) onActivity?.(p.activity);
+    if (p.activity) {
+      onActivity?.(p.activity);
+      toolCalls++;
+      recent.push(p.activity);
+      if (recent.length > CYCLE_LIMIT * 2) recent.shift();
+      if (p.activity === lastAct) {
+        if (++repeats >= LOOP_LIMIT) stopFor(`stopped: repeated tool loop (${p.activity})`);
+      } else {
+        lastAct = p.activity;
+        repeats = 1;
+      }
+      if (isPingPong(recent)) stopFor(`stopped: alternating tool loop (${recent.at(-2)} <-> ${recent.at(-1)})`);
+      if (maxToolCalls > 0 && toolCalls > maxToolCalls) stopFor(`stopped: exceeded tool call cap (${maxToolCalls})`);
+    }
     if (p.result) result = p.result;
   };
   child.stdout.on('data', (d) => {
@@ -126,11 +197,15 @@ export function runAgent({ role, prompt, cwd, onActivity, provider, model: picke
   });
   child.stderr.on('data', (d) => { stderr += d; });
   const promise = new Promise((done) => {
-    const resolve = (r) => { const usage = usageOf(result); done(usage ? { ...r, usage } : r); };
+    const resolve = (r) => {
+      const usage = usageOf(result);
+      done({ ...r, ...(usage ? { usage } : {}), ...(model && (r.ok || usage || r.loopStopped) ? { usedModel: model } : {}) });
+    };
     child.on('error', (e) => resolve({ ok: false, error: e.message }));
     child.on('close', (code) => {
       if (buf) handle(buf);
       if (killed) return resolve({ ok: false, error: 'killed' });
+      if (loopReason) return resolve({ ok: false, error: loopReason, loopStopped: true });
       const success = !!(result?.structured_output && !result.is_error);
       const limitText = [result?.result, stderr].filter(Boolean).join('\n');
       // some CLI versions report the limit only on stderr, with no result line

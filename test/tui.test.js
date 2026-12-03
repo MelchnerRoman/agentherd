@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderView, tasksText, taskText, providersText } from '../src/tui.js';
+import { renderView, tasksText, taskText, providersText, statsText } from '../src/tui.js';
 import { STATUSES } from '../src/store.js';
 import { ROLES } from '../src/roles.js';
 
@@ -88,4 +88,18 @@ test('merge state line: unmerged tasks, or all merged', () => {
   assert.match(v, /Not merged into main yet: T3 T5 · run git merge agentherd/);
   v = renderView(mk({ merge: { branch: 'main', ahead: 0, unmergedTaskIds: [] } }), { width: 200, height: 30 });
   assert.match(v, /✓ all team work is merged into main/);
+});
+
+test('/stats shows cache hit rate, cost, budget cap, and efficiency counters', () => {
+  const out = statsText(mk({
+    usage: { frontend: 10_000 },
+    usageDetail: { frontend: { input: 500, cacheRead: 8_000, cacheWrite: 1_000, output: 500, costUsd: 0.042 } },
+    runBudgetUsd: 0.5,
+    stats: { haikuRuns: 3, sonnetRuns: 1, zeroToolReviews: 2, trivialMerges: 1, directTasks: 2, conflictPreempts: 1, loopsStopped: 0 },
+  }));
+  assert.match(out, /10k \(\$0\.042\) · per-run cap \$0\.50/);
+  assert.match(out, /84% hit/);
+  assert.match(out, /Haiku \/ fast-tier runs: 3/);
+  assert.match(out, /Zero-tool single-pass reviews: 2/);
+  assert.match(out, /Direct isolated tasks \(@role\): 2/);
 });

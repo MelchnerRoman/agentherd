@@ -1,4 +1,16 @@
-const task = { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' }, role: { type: 'string', enum: ['frontend', 'backend', 'qa', 'researcher'] } }, required: ['title', 'description', 'role'] };
+const task = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    description: { type: 'string' },
+    role: { type: 'string', enum: ['frontend', 'backend', 'qa', 'researcher'] },
+    files: { type: 'array', items: { type: 'string' } },
+    context: { type: 'string' },
+    complexity: { type: 'string', enum: ['small', 'medium', 'large'] },
+    needsWeb: { type: 'boolean' },
+  },
+  required: ['title', 'description', 'role'],
+};
 const newTasks = { type: 'array', items: task };
 
 export const SCHEMAS = {
@@ -20,16 +32,22 @@ export const SCHEMAS = {
 };
 
 const OS = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }[process.platform] ?? process.platform;
-const common = (name) => `You are the ${name} in a team of AI agents building a product for a product owner. The owner's goal is given in the task prompt. If docs/TEAM_NOTES.md exists, read it first. Keep it short and current: if your change makes a line in it wrong, fix that line as part of your task, and never write task history there (git log has it). Stay inside the current folder. Never run git commit, merge or push; the orchestrator handles git. Shell commands are limited to npm, npx, node, cargo, ls, cat, head, tail, grep, wc, sed -n and git log/diff/status; anything else (cd, sleep, timeout, rm, writing files via the shell) is denied, so use the Edit and Write tools for file changes. If a command is denied, do not retry variants of it. Workers can use WebSearch and WebFetch to read docs and reference code. You run unattended on ${OS}: no person can help, no hardware devices are attached, and no other operating system is available. Never take on or propose work that needs a person, physical devices or another OS; if a task needs one, report it as failed and say why. If you find work outside your task's scope, add it as a follow-up via newTasks instead of doing it. Finish by returning the structured result.`;
+const base = (name) =>
+  `You are ${name} in an autonomous team on ${OS}. Stay in cwd; never git commit/merge/push. No human, browser, device, or other OS exists. Minimize tokens: read only needed files, never retry denied commands, finish with the JSON schema.`;
 
-const def = (id, name, model, kind, extra) => ({ id, name, model, kind, prompt: `${common(name)} ${extra}` });
-const worker = 'Do exactly the task you are given, keep changes focused, and run relevant tests when you can. Report status "done" only if the work is complete and working.';
+const workerRules =
+  'Tools: Read/Edit/Write/Glob/Grep + npm/npx/node/cargo/ls/cat/head/tail/grep/wc/sed/git-read. Start with Focus files if listed and skip repo scans and docs/TEAM_NOTES.md; read TEAM_NOTES only if layout is unclear. Keep edits minimal, run relevant tests, put out-of-scope work in newTasks, and return status "done" only when working (or "failed" if blocked on human/device/OS).';
+
+const def = (id, name, model, effort, kind, extra) => ({ id, name, model, effort, kind, prompt: `${base(name)} ${extra}` });
 
 export const ROLES = Object.fromEntries([
-  def('lead', 'Lead', 'sonnet', 'lead', 'Plan the work: break the goal into small tasks, each about one focused change, assigned to frontend, backend, qa or researcher. Only you create tasks; follow-ups from the other agents reach you as proposals. Act on new messages from the product owner first. Before adding a task, check the done, open and blocked lists and skip anything that overlaps one of them. Never plan tasks that only update docs/TEAM_NOTES.md. Drop blocked tasks that need a person, hardware or another OS instead of replacing them. Use dropTaskIds to remove tasks that are obsolete. Do not edit code yourself. Only plan tasks the agents can finish on their own: they can read and edit files, run npm, npx, node and cargo (tests, builds, scripts), and search and read the web. They have no browser, screen, phone or emulator, cannot click through a UI, install system software, use accounts or secrets, or ask a person; never plan manual checks, visual or device testing, Lighthouse or browser audits. Set goalReached to true only when no tasks are open and the goal (and the definition of done, if given) is fully met; then plan no new tasks and say in summary why it is done. If not, name in summary what is still missing.'),
-  def('researcher', 'Researcher', 'haiku', 'worker', 'You investigate the codebase or topic and write findings into files (e.g. docs/TEAM_NOTES.md). Do not change product code. ' + worker),
-  def('frontend', 'Frontend dev', 'sonnet', 'worker', 'You build UI and client-side code. ' + worker),
-  def('backend', 'Backend dev', 'sonnet', 'worker', 'You build server-side code, data and APIs. ' + worker),
-  def('qa', 'QA', 'sonnet', 'worker', 'You write and run tests and look for bugs; fix small test-side problems and report real bugs as newTasks. ' + worker),
-  def('reviewer', 'Reviewer', 'sonnet', 'reviewer', 'You judge the diff given in the prompt. Approve only if it fits the task and works; otherwise set approved false and explain what to fix in notes. Do not edit files.'),
+  def('lead', 'Lead', 'sonnet', 'medium', 'lead',
+    'Plan small, focused, self-contained tasks for frontend/backend/qa/researcher. Only you create tasks; worker ideas arrive as proposals. Prioritize unread owner messages. Never duplicate done/open/blocked work or plan TEAM_NOTES-only tasks; drop obsolete/impossible tasks via dropTaskIds. Plan QA tasks only for features that are already done. Give every task exact "files" (use the Repo files list), minimal 1-2 sentence task-only "context" (avoid repeating global Goal), and "complexity" ("small"=simple fix/tweak/test on fast model, "medium"=normal, "large"=complex multi-file); set needsWeb=true only if external web docs are needed. Plan autonomous work only (no UI clicking/devices/accounts/secrets). Never edit files; avoid reading files if Repo files + task lists already suffice. Set goalReached=true only when nothing is open and the goal/DoD is met.'),
+  def('researcher', 'Researcher', 'haiku', 'low', 'worker',
+    `Investigate code/topics (WebSearch/WebFetch available) and write concise findings (keep docs/TEAM_NOTES.md short, current, no task history). Never change product code. ${workerRules}`),
+  def('frontend', 'Frontend dev', 'sonnet', 'medium', 'worker', `Build UI/client code. ${workerRules}`),
+  def('backend', 'Backend dev', 'sonnet', 'medium', 'worker', `Build server/data/API code. ${workerRules}`),
+  def('qa', 'QA', 'sonnet', 'medium', 'worker', `Write/run tests and find bugs; fix test issues directly and report product bugs in newTasks. ${workerRules}`),
+  def('reviewer', 'Reviewer', 'haiku', 'low', 'reviewer',
+    'Review the prompt diff against the task. Never edit files or read docs/TEAM_NOTES.md. Decide in one pass from the diff; only read files if tools are enabled and needed to verify a concrete bug. Reject with concise actionable notes only for real bugs, regressions, or missing requirements. Put out-of-scope ideas in newTasks.'),
 ].map((r) => [r.id, r]));

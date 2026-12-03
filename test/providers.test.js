@@ -144,6 +144,11 @@ test('model overrides: role first, then default, then the built-in role model', 
   assert.equal(providerModel(profile, ROLES.researcher), 'glm-4.5-air');
   assert.equal(providerModel(profile, ROLES.qa), 'glm-4.6');
   assert.equal(providerModel({ models: {} }, ROLES.qa), ROLES.qa.model);
+  // haiku-tier suggestion uses the provider's configured fast Haiku model when no role override exists
+  const or = defaultProviders().openrouter;
+  assert.equal(providerModel(or, ROLES.frontend, 'haiku'), 'anthropic/claude-haiku-4.5');
+  assert.equal(providerModel(or, ROLES.frontend, 'sonnet'), 'anthropic/claude-sonnet-4.6');
+  assert.equal(providerModel({ models: {} }, ROLES.frontend, 'haiku'), 'haiku');
 });
 
 test('invalid providers.json is rejected with a useful error', () => {

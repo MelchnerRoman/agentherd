@@ -122,7 +122,14 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
   <aside>
     <section>
       <h2>Message the team</h2>
-      <textarea id="msg" placeholder="Tell the Lead what you want next. Cmd+Enter sends."></textarea>
+      <div class="send" style="margin:0 0 6px"><label>Send to <select id="target" title="Direct worker tasks bypass the Lead and run with a fresh isolated context">
+        <option value="">Lead (plan team)</option>
+        <option value="frontend">Frontend dev (direct, fresh context)</option>
+        <option value="backend">Backend dev (direct, fresh context)</option>
+        <option value="qa">QA (direct, fresh context)</option>
+        <option value="researcher">Researcher (direct, fresh context)</option>
+      </select></label></div>
+      <textarea id="msg" placeholder="Tell the Lead what you want next, or pick an agent / type @frontend … for a direct fresh-context task. Cmd+Enter sends."></textarea>
       <div class="send"><span id="sent"></span><button id="send" class="primary">Send</button></div>
     </section>
     <section>
@@ -151,12 +158,13 @@ function flash(m){const c=$('conn');c.hidden=false;c.textContent=m;clearTimeout(
 async function post(path,body){
   try{
     const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    if(!r.ok)throw new Error((await r.json().catch(()=>({}))).error||r.status);
-    return true;
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(j.error||r.status);
+    return j;
   }catch(e){
     $('sent').textContent='Failed: '+e.message;
     flash('Request failed ('+e.message+'). '+(path==='/api/message'?'Your message was not sent.':'The change was not applied.'));
-    return false;
+    return null;
   }
 }
 
@@ -213,8 +221,11 @@ function renderDetail(){
   const dl=el('dl');
   const row=(k,v)=>{if(v===null||v===undefined||v==='')return;dl.append(el('dt','',k),el('dd','',String(v)))};
   row('Role',ROLES[t.role]||t.role);row('Status',t.status.replace('_',' ')+(t.reviewing?' (being reviewed)':''));
+  row('Complexity',t.complexity);row('Context',t.isolated?'isolated (fresh)':t.context||null);
+  row('Focus files',t.files&&t.files.length?t.files.join(', '):null);
   row('Created by',t.createdBy);row('Attempts',t.attempts);row('Review rounds',t.reviewRounds);
-  row('Branch',t.branch);row('Commit',t.commit);row('Merged into your branch',mergeState(t)?.text);row('Tokens',t.tokens?fmtTokens(t.tokens):null);
+  row('Branch',t.branch);row('Commit',t.commit);row('Merged into your branch',mergeState(t)?.text);
+  row('Tokens',t.tokens?fmtTokens(t.tokens)+(t.costUsd?' ($'+t.costUsd.toFixed(3)+')':''):null);
   d.append(dl);
   if(t.status!=='done'){const r=el('button','','Restart task');r.title='Back to the backlog with fresh attempts; work so far is kept';r.onclick=()=>post('/api/control',{action:'restart',taskId:t.id});d.append(r)}
   if(t.notes&&t.notes.length){d.append(el('b','','Notes'));const ul=el('ul');t.notes.forEach(n=>ul.append(el('li','',n)));d.append(ul)}
@@ -224,7 +235,16 @@ function render(){
   const s=S;
   $('goal').textContent=s.goal||'No goal set';
   const total=Object.values(s.usage||{}).reduce((a,b)=>a+b,0);
-  $('folder').textContent=s.folder+(s.existingCode?' (existing code)':'')+(total?' · '+fmtTokens(total)+' tokens used':'');
+  const det=Object.values(s.usageDetail||{});
+  const totalCost=det.reduce((a,d)=>a+(d&&d.costUsd||0),0);
+  const cRead=det.reduce((a,d)=>a+(d&&d.cacheRead||0),0);
+  const pTok=det.reduce((a,d)=>a+(d&&((d.input||0)+(d.cacheRead||0)+(d.cacheWrite||0))||0),0);
+  const eff=[];
+  if(pTok>0)eff.push(`cache ${Math.round(cRead/pTok*100)}%`);
+  if(s.stats&&s.stats.haikuRuns)eff.push(`${s.stats.haikuRuns} fast-tier`);
+  if(s.stats&&s.stats.zeroToolReviews)eff.push(`${s.stats.zeroToolReviews} 0-tool review${s.stats.zeroToolReviews===1?'':'s'}`);
+  if(s.stats&&s.stats.trivialMerges)eff.push(`${s.stats.trivialMerges} fast-merged`);
+  $('folder').textContent=s.folder+(s.existingCode?' (existing code)':'')+(total?' · '+fmtTokens(total)+' tokens used':'')+(totalCost>0?' ($'+totalCost.toFixed(2)+')':'')+(eff.length?' · '+eff.join(', '):'');
   $('doneline').hidden=!s.definitionOfDone;$('doneline').textContent='Done when: '+(s.definitionOfDone||'');
   if(document.activeElement!==$('dod')&&!$('dod').dataset.dirty)$('dod').value=s.definitionOfDone||'';
   const st=$('status');st.textContent=s.goalReached?'goal reached':s.status;st.className='pill '+(s.goalReached?'goal':s.status);
@@ -324,7 +344,9 @@ $('max').onchange=e=>post('/api/control',{maxAgents:Number(e.target.value)});
 $('provider').onchange=e=>post('/api/control',{provider:e.target.value});
 async function send(){
   const text=$('msg').value.trim();if(!text)return;
-  if(await post('/api/message',{text})){$('msg').value='';$('sent').textContent='Sent to the Lead'}
+  const role=$('target').value;
+  const r=await post('/api/message',role?{text,role}:{text});
+  if(r){$('msg').value='';$('sent').textContent=r.taskId?`Direct task #${r.taskId} sent to ${ROLES[r.routed]||r.routed} (fresh context)`:'Sent to the Lead'}
 }
 $('send').onclick=send;
 $('dod').oninput=()=>{$('dod').dataset.dirty='1';$('dodsaved').textContent=''};

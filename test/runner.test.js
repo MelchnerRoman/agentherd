@@ -22,25 +22,41 @@ test('buildArgs accepts a provider model override', () => {
   assert.equal(args[args.indexOf('--model') + 1], 'glm-4.6');
 });
 
-test('buildArgs: lead and reviewer get read-only tools, workers the full list', () => {
-  const tools = (role) => buildArgs(role, 'x').slice(buildArgs(role, 'x').indexOf('--allowedTools') + 1);
+test('buildArgs: role-specific tools drop Bash on lead/reviewer and WebSearch/WebFetch on code workers unless needsWeb', () => {
+  const tools = (role, opts) => buildArgs(role, 'x', role.model, opts).slice(buildArgs(role, 'x', role.model, opts).indexOf('--allowedTools') + 1);
   for (const r of [ROLES.lead, ROLES.reviewer]) {
-    assert.ok(!tools(r).some((t) => /Edit|Write|npm|node/.test(t)));
-    assert.ok(tools(r).includes('Bash(git diff*)'));
+    assert.deepEqual(tools(r), ['Read', 'Glob', 'Grep']);
   }
   // qa pipes test output through tail/grep (e.g. `npm test 2>&1 | tail -15`); every part must be allowed
-  for (const t of ['Edit', 'Bash(npm *)', 'Bash(node *)', 'Bash(cargo *)', 'WebSearch', 'WebFetch', 'Bash(tail *)', 'Bash(grep *)', 'Bash(cat *)', 'Bash(head *)'])
+  for (const t of ['Edit', 'Bash(npm *)', 'Bash(node *)', 'Bash(cargo *)', 'Bash(tail *)', 'Bash(grep *)', 'Bash(cat *)', 'Bash(head *)'])
     assert.ok(tools(ROLES.qa).includes(t), t);
+  assert.ok(!tools(ROLES.qa).includes('WebSearch'));
+  assert.ok(!tools(ROLES.qa).includes('WebFetch'));
+  assert.ok(tools(ROLES.qa, { needsWeb: true }).includes('WebSearch'));
+  assert.ok(tools(ROLES.researcher).includes('WebSearch'));
+  assert.ok(tools(ROLES.researcher).includes('WebFetch'));
 });
 
-test('buildArgs: lean runs load only the allowed tools and skip user MCP, skills and plugins', () => {
+test('buildArgs: lean runs use --system-prompt, --no-session-persistence, --effort, noTools, and maxBudgetUsd', () => {
   const args = buildArgs(ROLES.reviewer, 'x');
-  assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep,Bash');
+  assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep');
   assert.ok(args.includes('--strict-mcp-config'));
   assert.ok(args.includes('--disable-slash-commands'));
+  assert.ok(args.includes('--no-session-persistence'));
+  assert.ok(args.includes('--no-chrome'));
+  assert.ok(args.includes('--system-prompt'));
+  assert.ok(!args.includes('--append-system-prompt'));
+  assert.equal(args[args.indexOf('--effort') + 1], 'low');
   assert.equal(args[args.indexOf('--setting-sources') + 1], 'project,local');
-  const worker = buildArgs(ROLES.qa, 'x');
-  assert.equal(worker[worker.indexOf('--tools') + 1], 'Read,Glob,Grep,Bash,Edit,Write,WebSearch,WebFetch');
+  const zero = buildArgs(ROLES.reviewer, 'x', 'haiku', { effort: 'low', noTools: true, maxBudgetUsd: 0.5 });
+  assert.equal(zero[zero.indexOf('--tools') + 1], '');
+  assert.ok(!zero.includes('--allowedTools'));
+  assert.equal(zero[zero.indexOf('--max-budget-usd') + 1], '0.5');
+  const worker = buildArgs(ROLES.qa, 'x', 'sonnet', { effort: 'medium' });
+  assert.equal(worker[worker.indexOf('--tools') + 1], 'Read,Glob,Grep,Bash,Edit,Write');
+  assert.equal(worker[worker.indexOf('--effort') + 1], 'medium');
+  const res = buildArgs(ROLES.researcher, 'x');
+  assert.equal(res[res.indexOf('--tools') + 1], 'Read,Glob,Grep,Bash,Edit,Write,WebSearch,WebFetch');
 });
 
 test('parseLine tool_use', () => {
@@ -79,7 +95,45 @@ test('runAgent with fake claude', async () => {
   assert.equal(r.ok, true);
   assert.equal(r.output.status, 'done');
   assert.deepEqual(seen, ['Edit src/a.js']);
-  assert.deepEqual(r.usage, { tokens: 1125 });
+  assert.deepEqual(r.usage, { tokens: 1125, input: 5, cacheWrite: 100, cacheRead: 1000, output: 20 });
+});
+
+test('runAgent stops runaway identical tool-call loops', async () => {
+  process.env.AGENTHERD_CLAUDE = fake;
+  process.env.FAKE_MODE = 'loop';
+  try {
+    const r = await runAgent({ role: ROLES.qa, prompt: 'x', cwd: process.cwd(), onActivity() {} }).promise;
+    assert.equal(r.ok, false);
+    assert.equal(r.loopStopped, true);
+    assert.match(r.error, /repeated tool loop/);
+  } finally { delete process.env.FAKE_MODE; }
+});
+
+test('runAgent stops alternating ping-pong tool loops and tool-call cap breaches', async () => {
+  process.env.AGENTHERD_CLAUDE = fake;
+  process.env.FAKE_MODE = 'pingpong';
+  try {
+    const r = await runAgent({ role: ROLES.qa, prompt: 'x', cwd: process.cwd(), onActivity() {} }).promise;
+    assert.equal(r.ok, false);
+    assert.equal(r.loopStopped, true);
+    assert.match(r.error, /alternating tool loop/);
+  } finally { delete process.env.FAKE_MODE; }
+  process.env.FAKE_MODE = 'manytools';
+  try {
+    const r = await runAgent({ role: ROLES.qa, prompt: 'x', cwd: process.cwd(), maxToolCalls: 2, onActivity() {} }).promise;
+    assert.equal(r.ok, false);
+    assert.equal(r.loopStopped, true);
+    assert.match(r.error, /exceeded tool call cap \(2\)/);
+  } finally { delete process.env.FAKE_MODE; }
+});
+
+test('runAgent: suggestedModel applies when no owner or provider override wins', async () => {
+  process.env.AGENTHERD_CLAUDE = fake;
+  process.env.FAKE_MODE = 'echo';
+  try {
+    const r = await runAgent({ role: ROLES.frontend, prompt: 'x', cwd: process.cwd(), suggestedModel: 'haiku' }).promise;
+    assert.match(r.output.summary, /^haiku\|/);
+  } finally { delete process.env.FAKE_MODE; }
 });
 
 test('runAgent: the owner\'s per-role model wins over the provider profile', async () => {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { prepareRepo, mainWorktreePath, taskWorktree, commitAll, diffVsIntegration, mergeTask, removeTaskWorktree, commitsAhead, changeStats, deleteConflictBranches, mergeStatus, mergeIntoOwnerBranch } from '../src/git.js';
+import { prepareRepo, mainWorktreePath, taskWorktree, commitAll, diffVsIntegration, mergeTask, removeTaskWorktree, commitsAhead, changeStats, deleteConflictBranches, mergeStatus, mergeIntoOwnerBranch, repoSnapshot, hasMergeConflict } from '../src/git.js';
 
 const ID = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
 const git = (cwd, ...args) => execFileSync('git', [...ID, ...args], { cwd, encoding: 'utf8' }).trim();
@@ -62,6 +62,9 @@ test('task flow', () => {
   fs.writeFileSync(path.join(wt, 'x.txt'), 'x');
   assert.match(commitAll(wt, 'T1: x'), /^[0-9a-f]+$/);
   assert.match(diffVsIntegration(wt), /x\.txt/);
+  fs.writeFileSync(path.join(wt, 'package-lock.json'), '{"lockfileVersion":3}\n');
+  commitAll(wt, 'T1: lockfile');
+  assert.doesNotMatch(diffVsIntegration(wt), /lockfileVersion/);
   const r = mergeTask(f, 1, 'x');
   assert.equal(r.ok, true);
   assert.ok(fs.existsSync(path.join(mainWorktreePath(f), 'x.txt')));
@@ -327,4 +330,31 @@ test('mergeIntoOwnerBranch: merges once, refuses a dirty checkout, aborts a conf
   assert.equal(fs.readFileSync(path.join(f, 'a.txt'), 'utf8'), 'team\n');
   assert.equal(mergeStatus(f).ahead, 0);
   assert.equal(mergeIntoOwnerBranch(f).commit, null); // nothing left to merge
+});
+
+test('repoSnapshot lists tracked files and summarizes overflow; hasMergeConflict detects conflicts in-memory', () => {
+  const f = tmp();
+  prepareRepo(f);
+  const w0 = taskWorktree(f, 0);
+  fs.mkdirSync(path.join(w0, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(w0, 'src/a.js'), 'base\n');
+  fs.writeFileSync(path.join(w0, 'src/b.js'), 'b\n');
+  fs.writeFileSync(path.join(w0, 'README.md'), 'hi\n');
+  commitAll(w0, 'init');
+  mergeTask(f, 0, 'init');
+  const main = mainWorktreePath(f);
+  const snap = repoSnapshot(main, 2);
+  assert.equal(snap.fileCount, 3);
+  assert.match(snap.fileSummary, /\+1 more across:/);
+
+  const w1 = taskWorktree(f, 1);
+  const w2 = taskWorktree(f, 2);
+  fs.writeFileSync(path.join(w1, 'src/a.js'), 'one\n');
+  commitAll(w1, 'one');
+  assert.equal(hasMergeConflict(f, 1), false);
+  mergeTask(f, 1, 'one');
+  fs.writeFileSync(path.join(w2, 'src/a.js'), 'two\n');
+  commitAll(w2, 'two');
+  assert.equal(hasMergeConflict(f, 2), true);
+  assert.equal(git(main, 'status', '--porcelain'), '');
 });

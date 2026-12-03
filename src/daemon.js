@@ -113,16 +113,24 @@ const server = http.createServer(async (req, res) => {
       if (pathname === '/api/message') {
         const text = typeof body.text === 'string' ? body.text.trim() : '';
         if (!text) return send(res, 400, { error: 'empty text' });
-        state.messages.push({ text, t: Date.now(), read: false });
-        state.leadIdle = false;
-        if (state.goalReached) { state.goalReached = false; if (state.status === 'paused') state.status = 'running'; }
-        log(state, 'Product owner', text);
-        saveState(state);
+        const targetRole = body.role;
+        if (targetRole !== undefined && (typeof targetRole !== 'string' || !['lead', 'frontend', 'backend', 'qa', 'researcher'].includes(targetRole))) {
+          return send(res, 400, { error: 'unknown target role' });
+        }
+        const routed = orch.sendMessage(text, targetRole);
+        if (!routed) return send(res, 400, { error: 'empty text' });
         push();
-        send(res, 200, { ok: true });
-        return orch.tick();
+        return send(res, 200, routed.taskId ? { ok: true, routed: routed.routed, taskId: routed.taskId } : { ok: true });
       }
-      const { action, maxAgents, provider, taskId, definitionOfDone, role, model } = body;
+      const { action, maxAgents, provider, taskId, definitionOfDone, role, model, runBudgetUsd } = body;
+      if (runBudgetUsd !== undefined) {
+        if (runBudgetUsd !== null && (typeof runBudgetUsd !== 'number' || !Number.isFinite(runBudgetUsd) || runBudgetUsd < 0 || runBudgetUsd > 100)) {
+          return send(res, 400, { error: 'runBudgetUsd must be a number between 0 and 100 (or null to clear)' });
+        }
+        orch.setRunBudget(runBudgetUsd || 0);
+        push();
+        return send(res, 200, { ok: true });
+      }
       if (definitionOfDone !== undefined) {
         if (typeof definitionOfDone !== 'string' || definitionOfDone.length > 2000) return send(res, 400, { error: 'definitionOfDone must be text up to 2000 characters' });
         orch.setDefinitionOfDone(definitionOfDone.trim());

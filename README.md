@@ -26,7 +26,7 @@ The first time, it asks what the team should build (an idea, a direction, or emp
 
 When the Lead finds the goal reached (all points of the definition of done met, or the goal itself if you gave none) and nothing is open, the team **pauses with "goal reached"** so it stops using tokens. Send a message ("now add dark mode") or press Resume to keep going. Then you see a live view: the project status, the task board, and what each agent is doing. The team keeps working in the background if you close the terminal; run `agentherd` again to re-attach.
 
-Type a sentence at the prompt to send a wish to the team ("add dark mode"). Slash commands:
+Type a sentence at the prompt to send a wish to the Lead ("add dark mode"), or prefix with `@frontend`, `@backend`, `@qa`, or `@researcher` (e.g. `@frontend tighten header spacing`) to assign a direct task straight to that agent with a fresh, isolated context (skipping the Lead and without dragging along the global project goal). Slash commands:
 
 | Command | What it does |
 | --- | --- |
@@ -37,6 +37,8 @@ Type a sentence at the prompt to send a wish to the team ("add dark mode"). Slas
 | `/merge yes` | merge the team's work into your checked-out branch |
 | `/done <text>` | set the definition of done (`/done` alone clears it) |
 | `/model <role> <name>` | pick the model for one role, e.g. `/model reviewer haiku`; `default` goes back |
+| `/budget <usd\|off>` | set an optional per-run USD spend cap (`--max-budget-usd`) |
+| `/stats` | show token breakdown, cache hit rate, and cost-saving counters |
 | `/hub` | open the home page with all projects |
 | `/tasks` | list all tasks |
 | `/task <id>` | show one task (e.g. `/task 3`) |
@@ -66,10 +68,13 @@ Or press **Merge into main** (your checked-out branch) in the dashboard or on th
 ## Quota tips
 
 - Use `/agents 2` (or 1) to spend your subscription more slowly. Each role runs one agent, so the limit only matters when several roles have work; raising it asks the Lead to plan more in parallel.
-- Agents start lean: only the tools they may use, without your own plugins, hooks, skills or MCP servers (about 9k instead of 31k tokens of context per run).
-- Small changes (5 lines or fewer) and changes that only touch docs or tests merge without a review.
-- Put a cheaper model on a busy role, e.g. `/model reviewer haiku`.
-- The dashboard shows tokens per agent and per task, and the home page per project.
+- Talk directly to a worker with `@frontend`, `@backend`, `@qa`, or `@researcher` (or pick the agent in the dashboard's **Send to** menu) to skip a Lead planning turn and run that task in a fresh, isolated context instead of repeating the whole project goal. Mention file paths (e.g. `@backend src/daemon.js add /api/health`) and agentHerd automatically passes them as focus files; finishing a direct task does not wake the Lead.
+- Agents start ultra-lean: `--system-prompt` replaces Claude Code's interactive default prompt, `--no-session-persistence` keeps every run isolated, Lead and Reviewer drop `Bash` entirely (Lead gets a pre-injected repo file snapshot), and `WebSearch`/`WebFetch` are only loaded for Researcher or tasks that explicitly need web docs.
+- Automatic cost/performance tiering: `small` tasks, Researcher runs, and small/medium diff reviews (up to 150 lines) run on Haiku with low effort (or the active provider's fast Haiku-tier model) and automatically escalate to Sonnet on retry or rejection. Clean diffs up to 80 lines are reviewed in zero-tool single-pass mode (`--tools ""`).
+- Small changes (15 lines or fewer) and changes that only touch docs or tests merge without a review; merge conflicts are detected via `git merge-tree` before spending Reviewer tokens; lockfiles and minified files are excluded from review diffs; and runaway or alternating tool loops and tool-call caps stop stuck agents automatically.
+- Set a per-run USD ceiling with `/budget 0.50` (`/budget off` to clear), and inspect cache hit rates and savings anytime with `/stats`.
+- Pin a specific model on any role whenever you want with `/model <role> <name>`, e.g. `/model reviewer sonnet`.
+- The dashboard shows tokens (and USD cost when reported) per agent and per task, and the home page per project.
 - When a usage limit is hit, the team pauses, puts the task back, and resumes at the reset time the CLI reports (otherwise after about 15 minutes).
 - If another provider is configured, `/provider <name>` switches to it without restarting the team.
 

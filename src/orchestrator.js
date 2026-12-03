@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import * as gitModule from './git.js';
 import { ROLES } from './roles.js';
 import { runAgent } from './runner.js';
@@ -5,22 +7,74 @@ import { activeProvider, loadProviders } from './providers.js';
 import { addTask, saveState, log } from './store.js';
 
 const WORKERS = Object.values(ROLES).filter((r) => r.kind === 'worker').map((r) => r.id);
+const WORKER_SET = new Set(WORKERS);
 const OPEN = ['backlog', 'in_progress', 'review'];
-const DIFF_CAP = 100_000;
+const DIFF_CAP = 28_000;
+const RETRY_DIFF_CAP = 4_000;
 const LIMIT_WAIT = 15 * 60_000;
 // changes this small, or only to docs/tests, merge without a review
-const TRIVIAL_LINES = 5;
+const TRIVIAL_LINES = 15;
+const ZERO_TOOL_REVIEW_LINES = 80;
+const LARGE_REVIEW_LINES = 150;
+const DONE_PROMPT_CAP = 15;
+const NOTE_PROMPT_CAP = 2;
 const DOCS_OR_TESTS = /(^|\/)(docs?|tests?|__tests__|spec)\/|\.(md|mdx|rst)$|[._-](test|spec)\.[^/]+$/i;
+const DIRECT_MENTION = /^@(frontend|backend|qa|researcher|lead)\b[:,\s-]*(.*)$/is;
+const HEAVY_TASK_RE = /\b(refactor|rewrite|redesign|migrate|architect|overhaul|implement full|from scratch)\b/i;
 
 const fmtTask = (t) => `Task T${t.id}: ${t.title}\n${t.description}`;
 const list = (items) => (items.length ? items.map((s) => `- ${s}`).join('\n') : '(none)');
+const shortTitle = (text) => {
+  const first = text.split('\n')[0].trim();
+  return first.length > 72 ? first.slice(0, 69).trimEnd() + '…' : first;
+};
+
+export function extractMentionedFiles(rootDir, text) {
+  const found = [];
+  const seen = new Set();
+  for (const raw of String(text ?? '').split(/\s+/)) {
+    const clean = raw.replace(/^['"`(\[]+|['"`),.;:!?\]>]+$/g, '').replace(/^\.\//, '');
+    if (!clean || clean.includes('..') || path.isAbsolute(clean) || seen.has(clean)) continue;
+    if (!/[/.]/.test(clean)) continue;
+    try {
+      const full = path.join(rootDir, clean);
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+        seen.add(clean);
+        found.push(clean);
+        if (found.length >= 8) break;
+      }
+    } catch {}
+  }
+  return found;
+}
+
+export function inferDirectComplexity(text) {
+  return text.length >= 180 || HEAVY_TASK_RE.test(text) ? 'medium' : 'small';
+}
+
+export function parseMessageTarget(text, explicitRole) {
+  const trimmed = String(text ?? '').trim();
+  if (explicitRole && (WORKER_SET.has(explicitRole) || explicitRole === 'lead')) {
+    return { role: explicitRole, text: trimmed };
+  }
+  const m = DIRECT_MENTION.exec(trimmed);
+  if (m && m[2].trim()) return { role: m[1].toLowerCase(), text: m[2].trim() };
+  return { role: 'lead', text: trimmed };
+}
+
+const DEFAULT_STATS = () => ({
+  directTasks: 0, trivialMerges: 0, zeroToolReviews: 0,
+  haikuRuns: 0, sonnetRuns: 0, conflictPreempts: 0, loopsStopped: 0,
+});
 
 export function createOrchestrator(state, { run = runAgent, onChange = () => {}, now = Date.now, git = gitModule, providers = loadProviders(state.folder) } = {}) {
   state.leadIdle ??= false;
   state.provider ??= 'claude';
   state.proposals ??= [];
   state.usage ??= {};
+  state.usageDetail ??= {};
   state.models ??= {};
+  state.stats = { ...DEFAULT_STATS(), ...(state.stats ?? {}) };
   const running = new Map();
 
   const emit = (agent, text) => { log(state, agent, text); saveState(state); onChange(); };
@@ -28,9 +82,9 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
   const free = (role) => running.size < state.maxAgents && !running.has(role);
   const key = (title) => String(title).trim().toLowerCase();
   const addNew = (tasks = [], createdBy) => {
-    for (const { title, description, role } of tasks) {
+    for (const { title, description, role, files, context, complexity, needsWeb } of tasks) {
       if (state.tasks.some((t) => t.status !== 'done' && key(t.title) === key(title))) continue;
-      addTask(state, { title, description, role, createdBy });
+      addTask(state, { title, description, role, createdBy, files, context, complexity, needsWeb });
     }
   };
   // only the Lead creates tasks; follow-ups from the others wait in its next prompt
@@ -54,13 +108,46 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     emit(name('lead'), `planning failed: ${msg}`);
   };
 
+  // Pick cost-effective model, effort & tool cap per task; escalates automatically on retry/rejection.
+  function workerRouting(role, task) {
+    const escalated = (task.attempts ?? 0) > 0 || (task.reviewRounds ?? 0) > 0;
+    if (role === 'researcher') {
+      return {
+        suggestedModel: escalated ? 'sonnet' : 'haiku',
+        effort: escalated ? 'medium' : (task.complexity === 'large' ? 'medium' : 'low'),
+        maxToolCalls: task.complexity === 'large' || escalated ? 35 : 20,
+      };
+    }
+    if (task.complexity === 'small' && !escalated) return { suggestedModel: 'haiku', effort: 'low', maxToolCalls: 20 };
+    if (task.complexity === 'large' || escalated) return { suggestedModel: 'sonnet', effort: 'high', maxToolCalls: 65 };
+    return { suggestedModel: 'sonnet', effort: 'medium', maxToolCalls: 40 };
+  }
+
+  function reviewerRouting(totalLines, truncated, task) {
+    const round = task.reviewRounds ?? 0;
+    if (!truncated && totalLines <= ZERO_TOOL_REVIEW_LINES && round === 0) {
+      return { suggestedModel: 'haiku', effort: 'low', noTools: true, maxToolCalls: 0 };
+    }
+    const heavy = totalLines > LARGE_REVIEW_LINES || round > 0;
+    return heavy
+      ? { suggestedModel: 'sonnet', effort: 'medium', noTools: false, maxToolCalls: 8 }
+      : { suggestedModel: 'haiku', effort: 'low', noTools: false, maxToolCalls: 8 };
+  }
+
   // prepare() may throw (git); onFail(msg) handles both start errors and result-handling errors
   function start(role, task, text, prepare, onResult, onFail) {
     const entry = { taskId: task?.id ?? null };
     try {
-      const { prompt, cwd } = prepare();
+      const { prompt, cwd, suggestedModel, effort, needsWeb, noTools, maxToolCalls } = prepare();
       // tool-use lines are feed-only: push them, skip the disk write (the next real event saves)
-      const h = run({ role: ROLES[role], prompt, cwd, model: state.models[role], provider: activeProvider(state, providers), onActivity: (a) => { log(state, name(role), a); onChange(); } });
+      const h = run({
+        role: ROLES[role], prompt, cwd,
+        model: state.models[role],
+        suggestedModel, effort, needsWeb, noTools, maxToolCalls,
+        maxBudgetUsd: state.runBudgetUsd,
+        provider: activeProvider(state, providers),
+        onActivity: (a) => { log(state, name(role), a); onChange(); },
+      });
       entry.kill = h.kill;
       running.set(role, entry);
       state.agents[role] = { status: 'working', taskId: entry.taskId };
@@ -69,9 +156,22 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         if (running.get(role) !== entry) return; // stopped by stopAll; recover() already reset the task
         running.delete(role);
         idle(role);
+        const used = res.usedModel || state.models[role] || suggestedModel || ROLES[role].model;
+        if (/haiku|mini|air|fast|k2\.6|kimi-for-coding/i.test(String(used))) state.stats.haikuRuns++;
+        else if (used) state.stats.sonnetRuns++;
+        if (res.loopStopped) state.stats.loopsStopped++;
         if (res.usage) {
           state.usage[role] = (state.usage[role] ?? 0) + res.usage.tokens;
-          if (task) task.tokens = (task.tokens ?? 0) + res.usage.tokens;
+          const d = (state.usageDetail[role] ??= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, costUsd: 0 });
+          d.input += res.usage.input ?? 0;
+          d.cacheRead += res.usage.cacheRead ?? 0;
+          d.cacheWrite += res.usage.cacheWrite ?? 0;
+          d.output += res.usage.output ?? 0;
+          if (typeof res.usage.costUsd === 'number') d.costUsd += res.usage.costUsd;
+          if (task) {
+            task.tokens = (task.tokens ?? 0) + res.usage.tokens;
+            if (typeof res.usage.costUsd === 'number') task.costUsd = (task.costUsd ?? 0) + res.usage.costUsd;
+          }
         }
         try {
           if (res.limit) {
@@ -106,9 +206,23 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     start('reviewer', task, `reviewing T${task.id}: ${task.title}`, () => {
       const cwd = git.taskWorktree(state.folder, task.id);
       let diff = git.diffVsIntegration(cwd);
-      if (diff.length > DIFF_CAP) diff = diff.slice(0, DIFF_CAP) + '\n[diff truncated]';
+      const truncated = diff.length > DIFF_CAP;
+      if (truncated) {
+        let stat = '';
+        try { stat = git.diffStatVsIntegration?.(cwd) || ''; } catch {}
+        diff = (stat ? `Changed files:\n${stat}\n\n` : '') + diff.slice(0, DIFF_CAP) + '\n[diff truncated]';
+      }
+      let totalLines = 0;
+      try {
+        totalLines = git.changeStats(cwd).reduce((n, f) => n + (Number.isFinite(f.lines) ? f.lines : LARGE_REVIEW_LINES + 1), 0);
+      } catch {}
+      const { suggestedModel, effort, noTools, maxToolCalls } = reviewerRouting(totalLines, truncated, task);
+      if (noTools) state.stats.zeroToolReviews++;
       task.reviewing = true;
-      return { cwd, prompt: `Review this change.\n\n${fmtTask(task)}\n\nDiff against agentherd:\n${diff || '(empty diff)'}` };
+      return {
+        cwd, suggestedModel, effort, noTools, maxToolCalls,
+        prompt: `Review this change.\n\n${fmtTask(task)}\n\nDiff against agentherd:\n${diff || '(empty diff)'}`,
+      };
     }, (res) => {
       if (!res.ok) return failTask('reviewer', task, res.error, 'review');
       task.reviewing = false;
@@ -119,23 +233,28 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     }, (msg) => failTask('reviewer', task, msg, 'review'));
   }
 
+  function parkConflict(task, onConflict) {
+    // the redo starts fresh from the current agentherd; the previous attempt stays on a side branch
+    const kept = `task-${task.id}-conflict-${task.reviewRounds + 1}`;
+    git.removeTaskWorktree(state.folder, task.id, { keepBranchAs: kept });
+    task.branch = null;
+    onConflict(`merge conflict: redo on top of current agentherd (previous attempt kept as branch ${kept})`, `T${task.id} has a merge conflict`);
+  }
+
   // onConflict(note, text) decides what a conflict costs the task (a review round)
   function merge(task, role, verb, onConflict) {
     const m = git.mergeTask(state.folder, task.id, task.title);
     if (m.ok) {
       task.status = 'done';
       task.commit = m.commit;
-      state.leadIdle = false;
+      // Direct isolated owner tasks do not wake the Lead just by finishing.
+      if (!task.isolated) state.leadIdle = false;
       emit(name(role), `${verb} T${task.id} (${m.commit})`);
       try { git.removeTaskWorktree(state.folder, task.id); } catch {} // merged already; leftovers are harmless
       try { git.deleteConflictBranches(state.folder, [task.id]); } catch {}
       return;
     }
-    // the redo starts fresh from the current agentherd; the approved attempt stays on a side branch
-    const kept = `task-${task.id}-conflict-${task.reviewRounds + 1}`;
-    git.removeTaskWorktree(state.folder, task.id, { keepBranchAs: kept });
-    task.branch = null;
-    onConflict(`merge conflict: redo on top of current agentherd (previous attempt kept as branch ${kept})`, `T${task.id} has a merge conflict`);
+    parkConflict(task, onConflict);
   }
 
   const trivial = (cwd) => {
@@ -151,9 +270,38 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       cwd = git.taskWorktree(state.folder, task.id);
       task.status = 'in_progress';
       task.branch = `task-${task.id}`;
-      let prompt = `Goal: ${state.goal}\n\n${fmtTask(task)}`;
-      if (task.notes.length) prompt += `\n\nFeedback from earlier attempts:\n${list(task.notes)}`;
-      return { cwd, prompt };
+      // Isolate context: direct owner tasks or tasks with explicit context do not drag along the global project Goal.
+      const parts = [];
+      if (task.isolated) {
+        parts.push('Direct task from the product owner (isolated context; focus only on this request):');
+      } else if (task.context) {
+        parts.push(`Context: ${task.context}`);
+      } else {
+        parts.push(`Goal: ${state.goal}`);
+      }
+      parts.push(fmtTask(task));
+      if (task.files?.length) {
+        parts.push(`Focus files (start here; avoid scanning unrelated files):\n${list(task.files)}`);
+      }
+      if (task.notes.length) {
+        parts.push(`Feedback from earlier attempts:\n${list(task.notes.slice(-NOTE_PROMPT_CAP))}`);
+      }
+      // On retry/rejection, inject a compact summary of existing task edits so the worker skips git-diff discovery turns.
+      if ((task.attempts > 0 || task.reviewRounds > 0)) {
+        try {
+          if (git.commitsAhead(cwd) > 0) {
+            const prev = git.diffVsIntegration(cwd);
+            if (prev) {
+              const snippet = prev.length <= RETRY_DIFF_CAP
+                ? prev
+                : `${git.diffStatVsIntegration?.(cwd) || ''}\n\n${prev.slice(0, RETRY_DIFF_CAP)}\n[truncated]`;
+              parts.push(`Your existing changes on this branch (update these rather than starting over):\n${snippet}`);
+            }
+          }
+        } catch {}
+      }
+      const { suggestedModel, effort, maxToolCalls } = workerRouting(role, task);
+      return { cwd, prompt: parts.join('\n\n'), suggestedModel, effort, needsWeb: !!task.needsWeb, maxToolCalls };
     }, (res) => {
       if (!res.ok) return failTask(role, task, res.error, 'backlog');
       propose(res.output.newTasks, role);
@@ -162,18 +310,25 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       if (git.commitsAhead(cwd) === 0) {
         task.status = 'done';
         task.notes.push('no changes needed');
-        state.leadIdle = false;
+        if (!task.isolated) state.leadIdle = false;
         emit(name(role), `finished T${task.id}: no changes needed`);
         try { git.removeTaskWorktree(state.folder, task.id); } catch {}
         return;
       }
+      const onWorkerConflict = (note, text) => {
+        task.reviewRounds++;
+        task.notes.push(note);
+        settle(task, task.reviewRounds >= 3, 'backlog');
+        emit(name(role), `${text} (${task.status}): ${note}`);
+      };
       if (trivial(cwd)) {
-        return merge(task, role, 'finished and merged (small or docs/tests-only change, no review needed)', (note, text) => {
-          task.reviewRounds++;
-          task.notes.push(note);
-          settle(task, task.reviewRounds >= 3, 'backlog');
-          emit(name(role), `${text} (${task.status}): ${note}`);
-        });
+        state.stats.trivialMerges++;
+        return merge(task, role, 'finished and merged (small or docs/tests-only change, no review needed)', onWorkerConflict);
+      }
+      // Catch merge conflicts before spending Reviewer tokens.
+      if (git.hasMergeConflict?.(state.folder, task.id)) {
+        state.stats.conflictPreempts++;
+        return parkConflict(task, onWorkerConflict);
       }
       task.status = 'review';
       emit(name(role), `finished T${task.id}, ready for review`);
@@ -182,28 +337,55 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
 
   function startLead() {
     const backlog = state.tasks.filter((t) => t.status === 'backlog');
+    const open = state.tasks.filter((t) => OPEN.includes(t.status));
+    const active = open.filter((t) => t.status !== 'backlog');
+    const blocked = state.tasks.filter((t) => t.status === 'blocked');
     const researchOpen = state.tasks.some((t) => t.role === 'researcher' && OPEN.includes(t.status));
     const unread = state.messages.filter((m) => !m.read);
+    const saturated = active.length >= state.maxAgents && !blocked.length && !state.proposals.length;
     // an owner message wakes the Lead right away, past the backlog and agent limits
     if (running.has('lead')) return;
-    if (!unread.length && (!free('lead') || state.leadIdle || backlog.length >= 3 || researchOpen)) return;
+    if (!unread.length && (!free('lead') || state.leadIdle || backlog.length >= 3 || researchOpen || saturated)) return;
     const proposals = state.proposals.slice();
-    const of = (...st) => state.tasks.filter((t) => st.includes(t.status));
-    start('lead', null, 'planning', () => ({
-      cwd: git.mainWorktreePath(state.folder),
-      prompt: [
-        `Goal: ${state.goal}`,
-        `Definition of done: ${state.definitionOfDone || '(none given; judge by the goal)'}`,
-        `New messages from the product owner:\n${list(unread.map((m) => m.text))}`,
-        `Done tasks:\n${list(of('done').map((t) => t.title))}`,
-        `Open tasks (backlog, in progress, in review; do not plan these again):\n${list(of(...OPEN).map((t) => `T${t.id} [${t.role}] ${t.title}`))}`,
-        `Follow-ups proposed by the team (add only the ones that matter and are not covered yet):\n${list(proposals.map((p) => `[${p.role}] ${p.title}: ${p.description} (from ${p.by})`))}`,
-        `Blocked tasks (drop or replace them via dropTaskIds/newTasks):\n${list(of('blocked').map((t) => `T${t.id} [${t.role}] ${t.title} (notes: ${t.notes.join(' | ')})`))}`,
-        `Up to ${state.maxAgents} agents work at once, one per role; spread tasks across frontend, backend, qa and researcher so they can run in parallel.`,
-        'Plan QA tasks only for features that are already done.',
-        'Plan the next tasks. Use dropTaskIds to remove backlog or blocked tasks that are obsolete.',
-      ].join('\n\n'),
-    }), (res) => {
+    const doneTasks = state.tasks.filter((t) => t.status === 'done');
+    // Fresh focused owner message with no active backlog/blocked work needs minimal old task history.
+    const freshRequest = unread.length > 0 && !open.length && !blocked.length && !proposals.length;
+    const doneCap = freshRequest ? 5 : DONE_PROMPT_CAP;
+    const recentDone = doneTasks.slice(-doneCap);
+    const olderDone = doneTasks.length - recentDone.length;
+    const leadEffort = unread.length || blocked.length || !doneTasks.length ? 'medium' : 'low';
+    start('lead', null, 'planning', () => {
+      const cwd = git.mainWorktreePath(state.folder);
+      const sections = [];
+      if (unread.length) {
+        sections.push(
+          `${freshRequest ? 'New product owner request (treat as a fresh focused task; give new tasks their own minimal context and files):' : 'New messages from the product owner (prioritize these):'}\n${list(unread.map((m) => m.text))}`,
+        );
+      }
+      sections.push(`Goal: ${state.goal}`);
+      sections.push(`Definition of done: ${state.definitionOfDone || '(none given; judge by the goal)'}`);
+      try {
+        const snap = git.repoSnapshot?.(cwd);
+        if (snap?.fileCount) {
+          sections.push(`Repo files (${snap.fileCount}):\n${snap.fileSummary}`);
+        }
+      } catch {}
+      if (recentDone.length) {
+        const tail = olderDone > 0 ? `\n(+${olderDone} earlier completed tasks)` : '';
+        sections.push(`Done tasks:\n${list(recentDone.map((t) => t.title))}${tail}`);
+      }
+      if (open.length) {
+        sections.push(`Open tasks (do not plan again):\n${list(open.map((t) => `T${t.id} [${t.role}] ${t.title}`))}`);
+      }
+      if (proposals.length) {
+        sections.push(`Follow-ups proposed by the team (keep only what matters):\n${list(proposals.map((p) => `[${p.role}] ${p.title}: ${p.description} (from ${p.by})`))}`);
+      }
+      if (blocked.length) {
+        sections.push(`Blocked tasks (drop or replace via dropTaskIds/newTasks):\n${list(blocked.map((t) => `T${t.id} [${t.role}] ${t.title} (notes: ${t.notes.slice(-NOTE_PROMPT_CAP).join(' | ')})`))}`);
+      }
+      sections.push(`Up to ${state.maxAgents} agents work at once (one per role). Plan QA tasks only for features that are already done.`);
+      return { cwd, prompt: sections.join('\n\n'), effort: leadEffort, maxToolCalls: 12 };
+    }, (res) => {
       if (!res.ok) return failLead(res.error);
       const { summary, newTasks, dropTaskIds = [], goalReached = false } = res.output;
       for (const m of unread) m.read = true;
@@ -221,6 +403,37 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         emit('agentHerd', 'Goal reached: the team paused. Send a message or press Resume to continue.');
       }
     }, failLead);
+  }
+
+  function sendMessage(rawText, explicitRole) {
+    const { role, text } = parseMessageTarget(rawText, explicitRole);
+    if (!text) return null;
+    if (state.goalReached) {
+      state.goalReached = false;
+      if (state.status === 'paused') state.status = 'running';
+    }
+    if (WORKER_SET.has(role)) {
+      const root = fs.existsSync(git.mainWorktreePath(state.folder)) ? git.mainWorktreePath(state.folder) : state.folder;
+      const files = extractMentionedFiles(root, text);
+      const task = addTask(state, {
+        title: shortTitle(text),
+        description: text,
+        role,
+        createdBy: 'owner',
+        files,
+        complexity: inferDirectComplexity(text),
+        isolated: true,
+      });
+      state.stats.directTasks++;
+      emit('Product owner', `@${role} (T${task.id}): ${text}`);
+      tick();
+      return { routed: role, taskId: task.id };
+    }
+    state.messages.push({ text, t: now(), read: false });
+    state.leadIdle = false;
+    emit('Product owner', text);
+    tick();
+    return { routed: 'lead' };
   }
 
   function tick() {
@@ -298,5 +511,11 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     tick();
   }
 
-  return { tick, recover, stopAll, running, setMaxAgents, clearBacklog, restartTask, setModel, setDefinitionOfDone };
+  function setRunBudget(usd) {
+    if (usd) state.runBudgetUsd = usd;
+    else delete state.runBudgetUsd;
+    emit('agentHerd', usd ? `per-run budget cap: $${usd.toFixed(2)}` : 'per-run budget cap cleared');
+  }
+
+  return { tick, recover, stopAll, running, setMaxAgents, clearBacklog, restartTask, setModel, setDefinitionOfDone, setRunBudget, sendMessage };
 }

@@ -57,8 +57,48 @@ export function commitAll(dir, message) {
   return run(dir, 'rev-parse', '--short', 'HEAD');
 }
 
+const DIFF_EXCLUDE = [
+  ':!package-lock.json', ':!yarn.lock', ':!pnpm-lock.yaml', ':!Cargo.lock',
+  ':!*.min.js', ':!*.min.css', ':!*.map',
+];
+
 export const commitsAhead = (dir) => Number(run(dir, 'rev-list', '--count', 'agentherd..HEAD'));
-export const diffVsIntegration = (dir) => run(dir, 'diff', 'agentherd...HEAD');
+export const diffVsIntegration = (dir) => run(dir, 'diff', 'agentherd...HEAD', '--', '.', ...DIFF_EXCLUDE);
+export const diffStatVsIntegration = (dir) => run(dir, 'diff', '--stat', 'agentherd...HEAD');
+
+// Compact tracked file listing + recent commit titles so Lead skips Glob/git-log turns.
+export function repoSnapshot(dir, maxFiles = 60) {
+  const raw = run(dir, 'ls-files');
+  const files = raw ? raw.split('\n').filter(Boolean) : [];
+  let fileSummary = '';
+  if (files.length <= maxFiles) {
+    fileSummary = files.join('\n');
+  } else {
+    const dirs = new Map();
+    for (const f of files) {
+      const top = f.includes('/') ? f.split('/')[0] + '/' : '(root)';
+      dirs.set(top, (dirs.get(top) ?? 0) + 1);
+    }
+    const dirLine = [...dirs.entries()].map(([k, n]) => `${k} (${n})`).join(', ');
+    fileSummary = `${files.slice(0, maxFiles).join('\n')}\n(+${files.length - maxFiles} more across: ${dirLine})`;
+  }
+  let recent = '';
+  try { recent = run(dir, 'log', '-n', '5', '--format=%s'); } catch {}
+  return { fileCount: files.length, fileSummary, recent };
+}
+
+// Pure in-memory conflict check (git 2.38+ merge-tree); returns true only on a confirmed conflict.
+export function hasMergeConflict(folder, taskId) {
+  const main = mainWorktreePath(folder);
+  try {
+    execFileSync('git', ['merge-tree', '--write-tree', 'agentherd', `task-${taskId}`], {
+      cwd: main, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return false;
+  } catch (e) {
+    return e.status === 1;
+  }
+}
 
 export function mergeTask(folder, taskId, title) {
   const main = mainWorktreePath(folder);

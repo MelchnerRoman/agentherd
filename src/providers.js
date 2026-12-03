@@ -52,7 +52,6 @@ const BUILTINS = {
       ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
       ANTHROPIC_API_KEY: '${KIMI_API_KEY}',
       ANTHROPIC_DEFAULT_HAIKU_MODEL: 'kimi-for-coding',
-      CLAUDE_CODE_EFFORT_LEVEL: 'high',
     },
     models: { default: 'k3' },
   },
@@ -62,7 +61,6 @@ const BUILTINS = {
       ANTHROPIC_BASE_URL: 'https://api.moonshot.ai/anthropic',
       ANTHROPIC_AUTH_TOKEN: '${MOONSHOT_API_KEY}',
       ANTHROPIC_DEFAULT_HAIKU_MODEL: 'kimi-k2.6',
-      CLAUDE_CODE_EFFORT_LEVEL: 'max',
     },
     models: { default: 'kimi-k3[1m]' },
   },
@@ -163,8 +161,12 @@ export function providerEnv(profile, base = process.env) {
   return env;
 }
 
-export function providerModel(profile, role) {
-  return profile.models?.[role.id] ?? profile.models?.default ?? role.model;
+export function providerModel(profile, role, suggested) {
+  if (profile.models?.[role.id]) return profile.models[role.id];
+  if (suggested === 'haiku' && profile.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL) {
+    return profile.env.ANTHROPIC_DEFAULT_HAIKU_MODEL;
+  }
+  return profile.models?.default ?? suggested ?? role.model;
 }
 
 export function activeProvider(state, providers) {

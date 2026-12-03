@@ -1,6 +1,20 @@
 #!/usr/bin/env node
 if (process.env.FAKE_MODE === 'hang') setTimeout(() => {}, 30000);
-else if (process.env.FAKE_MODE === 'limit-stderr') {
+else if (process.env.FAKE_MODE === 'loop') {
+  const tu = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }] } });
+  for (let i = 0; i < 6; i++) console.log(tu);
+  setTimeout(() => {}, 5000);
+} else if (process.env.FAKE_MODE === 'pingpong') {
+  const a = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'src/a.js' } }] } });
+  const b = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }] } });
+  for (let i = 0; i < 6; i++) { console.log(a); console.log(b); }
+  setTimeout(() => {}, 5000);
+} else if (process.env.FAKE_MODE === 'manytools') {
+  for (let i = 0; i < 5; i++) {
+    console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: `src/f${i}.js` } }] } }));
+  }
+  setTimeout(() => {}, 5000);
+} else if (process.env.FAKE_MODE === 'limit-stderr') {
   console.error("You've hit your session limit · resets 4pm (Europe/Berlin)");
   process.exitCode = 1;
 } else if (process.env.FAKE_MODE === 'echo') {

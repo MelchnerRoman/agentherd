@@ -40,10 +40,15 @@ export function createState(folder, { goal, existingCode, definitionOfDone = '' 
   return state;
 }
 
-export function addTask(state, { title, description, role, createdBy }) {
+export function addTask(state, { title, description, role, createdBy, files, context, complexity, needsWeb, isolated }) {
   const task = {
     id: state.nextId++, title, description, role, status: 'backlog', createdBy,
     attempts: 0, reviewRounds: 0, notes: [], branch: null, commit: null, reviewing: false,
+    ...(Array.isArray(files) && files.length ? { files: files.filter((f) => typeof f === 'string' && f.trim()).slice(0, 12) } : {}),
+    ...(typeof context === 'string' && context.trim() ? { context: context.trim().slice(0, 1000) } : {}),
+    ...(complexity && ['small', 'medium', 'large'].includes(complexity) ? { complexity } : {}),
+    ...(needsWeb ? { needsWeb: true } : {}),
+    ...(isolated ? { isolated: true } : {}),
   };
   state.tasks.push(task);
   return task;

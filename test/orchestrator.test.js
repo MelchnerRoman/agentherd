@@ -23,10 +23,10 @@ function setup({ tasks = [], maxAgents = 6, status = 'running', git, providers }
   state.status = status;
   for (const t of tasks) addTask(state, { title: `${t.role} work`, description: 'do it', createdBy: 'test', ...t });
   const calls = [];
-  const run = ({ role, prompt, cwd, provider, model }) => {
+  const run = ({ role, prompt, cwd, provider, model, suggestedModel, effort, needsWeb, noTools, maxToolCalls, maxBudgetUsd }) => {
     let resolve;
     const promise = new Promise((r) => { resolve = r; });
-    const c = { role: role.id, prompt, cwd, provider, model, killed: false };
+    const c = { role: role.id, prompt, cwd, provider, model, suggestedModel, effort, needsWeb, noTools, maxToolCalls, maxBudgetUsd, killed: false };
     // a worker "doing the work" leaves a change behind unless told not to
     // a normal-sized change (over the skip-review limit) unless change names a file and its content
     c.resolve = async (res, { change = true } = {}) => {
@@ -663,4 +663,123 @@ test('setDefinitionOfDone wakes the Lead and lifts a goal-reached pause', () => 
   assert.equal(state.status, 'running');
   assert.equal(state.goalReached, false);
   assert.equal(count('lead'), 1);
+});
+
+test('sendMessage @role creates an isolated direct task without waking the Lead or passing global Goal', () => {
+  const { state, o, last, count } = setup();
+  state.leadIdle = true;
+  const r = o.sendMessage('@frontend make the header sticky');
+  assert.equal(r.routed, 'frontend');
+  assert.equal(r.taskId, 1);
+  assert.equal(count('lead'), 0);
+  assert.equal(count('frontend'), 1);
+  assert.equal(state.messages.length, 0);
+  assert.equal(state.tasks[0].isolated, true);
+  assert.equal(state.tasks[0].complexity, 'small');
+  assert.match(last('frontend').prompt, /make the header sticky/);
+  assert.doesNotMatch(last('frontend').prompt, /build a todo app/);
+  assert.equal(last('frontend').suggestedModel, 'haiku');
+  assert.equal(last('frontend').effort, 'low');
+});
+
+test('task with explicit context and files isolates worker prompt from global Goal', () => {
+  const { o, last } = setup({
+    tasks: [{ role: 'backend', title: 'Add health route', description: 'Return 200 ok', files: ['src/daemon.js'], context: 'Health check for local daemon only', complexity: 'small' }],
+  });
+  o.tick();
+  const w = last('backend');
+  assert.match(w.prompt, /Context: Health check for local daemon only/);
+  assert.match(w.prompt, /Focus files[\s\S]*src\/daemon\.js/);
+  assert.doesNotMatch(w.prompt, /build a todo app/);
+  assert.equal(w.suggestedModel, 'haiku');
+  assert.equal(w.effort, 'low');
+});
+
+test('complexity routing escalates small task from haiku/low to sonnet/high on retry or review rejection', async () => {
+  const { o, last } = setup({ tasks: [{ role: 'backend', complexity: 'small' }] });
+  o.tick();
+  assert.equal(last('backend').suggestedModel, 'haiku');
+  assert.equal(last('backend').effort, 'low');
+  await last('backend').resolve(failed);
+  assert.equal(last('backend').suggestedModel, 'sonnet');
+  assert.equal(last('backend').effort, 'high');
+});
+
+test('reviewer routes small diffs to haiku/low zero-tool mode and round 2+ to sonnet/medium with tools', async () => {
+  const { state, o, last } = setup({ tasks: [{ role: 'frontend' }] });
+  o.tick();
+  await last('frontend').resolve(done()); // 20 lines <= 80
+  assert.equal(last('reviewer').suggestedModel, 'haiku');
+  assert.equal(last('reviewer').effort, 'low');
+  assert.equal(last('reviewer').noTools, true);
+  assert.equal(last('reviewer').maxToolCalls, 0);
+  assert.equal(state.stats.zeroToolReviews, 1);
+  await last('reviewer').resolve(review(false, 'needs fix'));
+  // retry prompt includes prior branch changes so the worker skips git diff discovery
+  assert.match(last('frontend').prompt, /Your existing changes on this branch/);
+  await last('frontend').resolve(done()); // round 2 review
+  assert.equal(last('reviewer').suggestedModel, 'sonnet');
+  assert.equal(last('reviewer').effort, 'medium');
+  assert.equal(last('reviewer').noTools, false);
+  assert.equal(last('reviewer').maxToolCalls, 8);
+});
+
+test('direct isolated task auto-extracts existing repo files and does not wake Lead when finished', async () => {
+  const { state, o, last, count, folder } = setup();
+  const w0 = gitModule.taskWorktree(folder, 99);
+  fs.mkdirSync(path.join(w0, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(w0, 'src/app.js'), 'export const x = 1;\n');
+  gitModule.commitAll(w0, 'seed');
+  gitModule.mergeTask(folder, 99, 'seed');
+  gitModule.removeTaskWorktree(folder, 99);
+  state.leadIdle = true;
+
+  const r = o.sendMessage('@frontend update src/app.js spacing');
+  assert.equal(r.routed, 'frontend');
+  assert.deepEqual(state.tasks[0].files, ['src/app.js']);
+  assert.match(last('frontend').prompt, /Focus files[\s\S]*src\/app\.js/);
+  assert.equal(count('lead'), 0);
+  await last('frontend').resolve(done(), { change: ['src/app.js', 'export const x = 2;\n'] });
+  assert.equal(state.tasks[0].status, 'done');
+  assert.equal(state.leadIdle, true); // isolated task completion does NOT wake Lead
+  assert.equal(count('lead'), 0);
+  assert.equal(state.stats.directTasks, 1);
+  assert.equal(state.stats.trivialMerges, 1);
+});
+
+test('pre-review conflict check skips Reviewer when branch already conflicts with agentherd', async () => {
+  const { state, o, last, count, folder } = setup({ tasks: [{ role: 'frontend' }, { role: 'backend' }] });
+  const w0 = gitModule.taskWorktree(folder, 99);
+  fs.writeFileSync(path.join(w0, 'shared.js'), 'line\n'.repeat(25));
+  gitModule.commitAll(w0, 'seed');
+  gitModule.mergeTask(folder, 99, 'seed');
+  gitModule.removeTaskWorktree(folder, 99);
+
+  o.tick();
+  await last('frontend').resolve(done(), { change: ['shared.js', 'front\n'.repeat(25)] });
+  await last('reviewer').resolve(review(true));
+  assert.equal(state.tasks[0].status, 'done');
+  const revBefore = count('reviewer');
+  state.status = 'paused';
+  await last('backend').resolve(done(), { change: ['shared.js', 'back\n'.repeat(25)] });
+  assert.equal(count('reviewer'), revBefore); // Reviewer never called for conflicting branch!
+  assert.equal(state.tasks[1].status, 'backlog');
+  assert.equal(state.stats.conflictPreempts, 1);
+  assert.match(state.tasks[1].notes[0], /merge conflict/);
+});
+
+test('lead prompt caps done history, omits empty sections, and passes runBudgetUsd', () => {
+  const tasks = Array.from({ length: 20 }, (_, i) => ({ role: 'backend', title: `Done task ${i + 1}` }));
+  const { state, o, last } = setup({ tasks });
+  for (const t of state.tasks) t.status = 'done';
+  o.setRunBudget(0.4);
+  o.tick();
+  const p = last('lead').prompt;
+  assert.match(p, /\(\+5 earlier completed tasks\)/);
+  assert.doesNotMatch(p, /Done task 1\b/);
+  assert.match(p, /Done task 20/);
+  assert.doesNotMatch(p, /Blocked tasks/);
+  assert.doesNotMatch(p, /Follow-ups proposed/);
+  assert.equal(last('lead').effort, 'low');
+  assert.equal(last('lead').maxBudgetUsd, 0.4);
 });
