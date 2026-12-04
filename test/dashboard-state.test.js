@@ -9,6 +9,7 @@ import { readDaemon, ensureDaemon, api } from '../src/client.js';
 process.env.AGENTHERD_HOME ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ah-home-')); // never touch the real project list
 
 process.env.AGENTHERD_CLAUDE = new URL('./fake-claude', import.meta.url).pathname;
+process.env.AGENTHERD_AGY = process.env.AGENTHERD_CLAUDE;
 let folder;
 after(() => { const d = folder && readDaemon(folder); if (d) try { process.kill(d.pid, 'SIGTERM'); } catch {} });
 

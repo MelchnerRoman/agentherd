@@ -9,6 +9,7 @@ import { readDaemon, ensureDaemon, api } from '../src/client.js';
 process.env.AGENTHERD_HOME ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ah-home-')); // never touch the real project list
 
 process.env.AGENTHERD_CLAUDE = new URL('./fake-claude', import.meta.url).pathname;
+process.env.AGENTHERD_AGY = process.env.AGENTHERD_CLAUDE;
 let folder;
 after(() => { const d = folder && readDaemon(folder); if (d) try { process.kill(d.pid, 'SIGTERM'); } catch {} });
 
@@ -35,8 +36,9 @@ test('POST endpoint validation and acceptance', async () => {
   const { port } = await ensureDaemon(folder);
   const state = () => api(port, 'GET', '/api/state');
   const initial = await state();
-  assert.equal(initial.provider, 'claude');
+  assert.equal(initial.provider, 'antigravity');
   assert.ok(initial.providers.some((p) => p.name === 'custom' && p.label === 'Custom endpoint'));
+  assert.ok(initial.providers.some((p) => p.name === 'antigravity'));
   assert.ok(initial.providers.some((p) => p.name === 'claude'));
   assert.doesNotMatch(JSON.stringify(initial), /custom\.test|AGENTHERD_TEST_UNSET_12345/);
 
@@ -66,7 +68,7 @@ test('POST endpoint validation and acceptance', async () => {
   let st = await state();
   assert.equal(st.messages.length, 0);
   assert.equal(st.status, 'paused');
-  assert.equal(st.provider, 'claude');
+  assert.equal(st.provider, 'antigravity');
 
   // valid requests
   const ok = await post(port, '/api/message', { text: '  hello  ' });

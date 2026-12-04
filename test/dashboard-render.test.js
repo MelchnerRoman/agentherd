@@ -41,6 +41,26 @@ test('render() shows counts, cards, blocked list and task notes', () => {
   assert.equal(els.provider.children.length, 2);
 });
 
+test('render() switches per-agent model options to Gemini 4 Neon when antigravity provider is active', () => {
+  const els = {};
+  const mkEl = () => ({ hidden: false, disabled: false, textContent: '', className: '', value: '', children: [], dataset: {}, options: [],
+    append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; this.options = c; }, style: {} });
+  let es;
+  const ctx = vm.createContext({
+    document: { getElementById: (id) => (els[id] ??= mkEl()), createElement: mkEl, querySelectorAll: () => [], activeElement: null },
+    Option: function (l, v) { this.textContent = l; this.value = v; }, EventSource: function () { es = this; }, fetch: () => new Promise(() => {}),
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}, location: {}, confirm: () => false, console,
+  });
+  vm.runInContext(script, ctx);
+  es.onmessage({ data: JSON.stringify({
+    goal: 'g', folder: '/f', status: 'running', maxAgents: 3, agents: {}, activity: [],
+    provider: 'antigravity', providers: [{ name: 'antigravity', label: 'Google Antigravity (Gemini 4 Neon)', cli: 'agy' }],
+    counts: { backlog: 0, in_progress: 0, review: 0, done: 0, blocked: 0 }, tasks: [],
+  }) });
+  const firstModelSelect = els.agents.children[0].children[3].children[1];
+  assert.ok(firstModelSelect.options.some((o) => o.value === 'gemini-4-neon-medium'));
+});
+
 test('render() shows goal reached, tokens per agent and the definition of done', () => {
   const els = {};
   const mkEl = () => ({ hidden: false, disabled: false, textContent: '', className: '', value: '', children: [], dataset: {}, options: [],

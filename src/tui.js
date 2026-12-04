@@ -95,7 +95,7 @@ export function taskText(state, id) {
 export function providersText(state) {
   const list = state.providers?.length
     ? state.providers
-    : [{ name: state.provider || 'claude', label: state.providerLabel || state.provider || 'claude' }];
+    : [{ name: state.provider || 'antigravity', label: state.providerLabel || state.provider || 'antigravity' }];
   const active = list.find((p) => p.name === state.provider) ?? list[0];
   return [
     `Active provider: ${active.name} – ${active.label}`,
@@ -167,7 +167,7 @@ export function startTui(port, folder) {
       }
       case '/model': {
         const [, role, model] = line.split(/\s+/);
-        if (!role || !model) return say(`Usage: /model <${Object.keys(ROLES).join('|')}> <haiku|sonnet|opus|fable|default>`);
+        if (!role || !model) return say(`Usage: /model <${Object.keys(ROLES).join('|')}> <haiku|sonnet|opus|gemini-4-neon-medium|...|default>`);
         const m = model === 'default' ? '' : model;
         return say((await postErr('/api/control', { role, model: m })) ?? `${role} now uses ${m || 'its default model'}.`);
       }

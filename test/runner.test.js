@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROLES } from '../src/roles.js';
-import { buildArgs, parseLine, isLimitError, limitResetAt, runAgent } from '../src/runner.js';
+import { buildArgs, buildAgyArgs, parseLine, isLimitError, limitResetAt, runAgent, usageOf } from '../src/runner.js';
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude');
 
@@ -57,6 +57,43 @@ test('buildArgs: lean runs use --system-prompt, --no-session-persistence, --effo
   assert.equal(worker[worker.indexOf('--effort') + 1], 'medium');
   const res = buildArgs(ROLES.researcher, 'x');
   assert.equal(res[res.indexOf('--tools') + 1], 'Read,Glob,Grep,Bash,Edit,Write,WebSearch,WebFetch');
+});
+
+test('buildAgyArgs builds headless agy flags for workers vs read-only roles', () => {
+  const w = buildAgyArgs(ROLES.frontend, 'do task', 'gemini-4-neon-low', { effort: 'low' });
+  assert.ok(w.includes('--output-format') && w[w.indexOf('--output-format') + 1] === 'stream-json');
+  assert.ok(w.includes('--disable-slash-commands'));
+  assert.ok(w.includes('--dangerously-skip-permissions'));
+  assert.ok(!w.includes('--mode'));
+  assert.equal(w[w.indexOf('--model') + 1], 'gemini-4-neon-low');
+  // model already ends with -low, so --effort is omitted to avoid conflict
+  assert.ok(!w.includes('--effort'));
+
+  const r = buildAgyArgs(ROLES.reviewer, 'review diff', 'gemini-4-neon', { effort: 'low', noTools: true });
+  assert.equal(r[r.indexOf('--mode') + 1], 'plan');
+  assert.ok(!r.includes('--dangerously-skip-permissions'));
+  assert.equal(r[r.indexOf('--effort') + 1], 'low');
+  assert.match(r[r.indexOf('-p') + 1], /Do not call any tools/);
+});
+
+test('parseLine handles agy stream-json tool steps and result usage without double-counting cache', () => {
+  const activeStep = '{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"edit_file","tool_info":{"parameters":{"Path":"src/a.js"}}}}';
+  assert.deepEqual(parseLine(activeStep), {});
+  const doneStep = '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"edit_file","tool_info":{"parameters":{"Path":"src/a.js"}}}}';
+  assert.deepEqual(parseLine(doneStep), { activity: 'edit_file src/a.js' });
+  const resLine = JSON.stringify({
+    event: 'result',
+    result: {
+      status: 'SUCCESS',
+      response: '{"approved":true,"notes":"ok","newTasks":[]}',
+      structured_output: { approved: true, notes: 'ok', newTasks: [] },
+      usage: { input_tokens: 10418, output_tokens: 589, thinking_tokens: 551, cache_read_tokens: 8113, total_tokens: 11007 },
+    },
+  });
+  const parsed = parseLine(resLine);
+  assert.equal(parsed.result.is_error, false);
+  assert.deepEqual(parsed.result.structured_output, { approved: true, notes: 'ok', newTasks: [] });
+  assert.deepEqual(usageOf(parsed.result), { tokens: 11007, input: 2305, cacheWrite: 0, cacheRead: 8113, output: 589 });
 });
 
 test('parseLine tool_use', () => {

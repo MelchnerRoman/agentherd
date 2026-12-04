@@ -10,6 +10,7 @@ import { readDaemon, ensureDaemon, api, subscribe, stopOtherTeams } from '../src
 process.env.AGENTHERD_HOME ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ah-home-')); // never touch the real project list
 
 process.env.AGENTHERD_CLAUDE = new URL('./fake-claude', import.meta.url).pathname;
+process.env.AGENTHERD_AGY = process.env.AGENTHERD_CLAUDE;
 const folders = [];
 function mk() {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-d-'));

@@ -40,7 +40,20 @@ const TIER_ENV_KEYS = [
   'CLAUDE_CODE_SUBAGENT_MODEL',
 ];
 
+export const DEFAULT_PROVIDER = 'antigravity';
+
 const BUILTINS = {
+  antigravity: {
+    label: 'Google Antigravity (Gemini 4 Neon)',
+    cli: 'agy',
+    inherit: true,
+    models: {
+      default: 'gemini-4-neon-medium',
+      fast: 'gemini-4-neon-low',
+      heavy: 'gemini-4-neon-high',
+      researcher: 'gemini-4-neon-low',
+    },
+  },
   claude: { label: 'Claude Code default (current login/env)', inherit: true },
   subscription: { label: 'Claude subscription (ignore API key)' },
   anthropic: { label: 'Anthropic API key', env: { ANTHROPIC_API_KEY: '${ANTHROPIC_API_KEY}' } },
@@ -80,6 +93,7 @@ const BUILTINS = {
 const configPath = (folder) => path.join(folder, '.agentherd', 'providers.json');
 const clone = (p) => ({
   label: p.label,
+  ...(p.cli ? { cli: p.cli } : {}),
   ...(p.inherit ? { inherit: true } : {}),
   env: { ...(p.env ?? {}) },
   models: { ...(p.models ?? {}) },
@@ -95,6 +109,7 @@ const fail = (msg) => { throw new Error(`.agentherd/providers.json: ${msg}`); };
 function checkProfile(name, p, base) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) fail(`profile "${name}" must be an object`);
   if (p.label !== undefined && typeof p.label !== 'string') fail(`profile "${name}": label must be a string`);
+  if (p.cli !== undefined && !['claude', 'agy'].includes(p.cli)) fail(`profile "${name}": cli must be "claude" or "agy"`);
   if (p.inherit !== undefined && typeof p.inherit !== 'boolean') fail(`profile "${name}": inherit must be true or false`);
   for (const key of ['env', 'models']) {
     if (p[key] !== undefined && (!p[key] || typeof p[key] !== 'object' || Array.isArray(p[key]))) fail(`profile "${name}": ${key} must be an object`);
@@ -108,6 +123,7 @@ function checkProfile(name, p, base) {
   // only the key or model keeps the endpoint and tier mapping.
   return clone({
     label: p.label ?? base.label,
+    cli: p.cli ?? base.cli,
     inherit: p.inherit ?? base.inherit,
     env: { ...(base.env ?? {}), ...(p.env ?? {}) },
     models: { ...(base.models ?? {}), ...(p.models ?? {}) },
@@ -147,7 +163,7 @@ export function providerEnv(profile, base = process.env) {
   // Point every unset Claude Code tier at the provider's model. Without this,
   // background summaries and sub-agents ask a third-party endpoint for
   // "haiku"/"sonnet" and fail even though the main run works.
-  const model = profile.models?.default;
+  const model = profile.cli === 'agy' ? null : profile.models?.default;
   if (model) {
     for (const key of TIER_ENV_KEYS) {
       if (!(key in (profile.env ?? {}))) env[key] = model;
@@ -161,18 +177,20 @@ export function providerEnv(profile, base = process.env) {
   return env;
 }
 
-export function providerModel(profile, role, suggested) {
+export function providerModel(profile, role, suggested, effort) {
   if (profile.models?.[role.id]) return profile.models[role.id];
-  if (suggested === 'haiku' && profile.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL) {
-    return profile.env.ANTHROPIC_DEFAULT_HAIKU_MODEL;
+  if (suggested === 'haiku') {
+    if (profile.models?.fast) return profile.models.fast;
+    if (profile.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL) return profile.env.ANTHROPIC_DEFAULT_HAIKU_MODEL;
   }
+  if (effort === 'high' && profile.models?.heavy) return profile.models.heavy;
   return profile.models?.default ?? suggested ?? role.model;
 }
 
 export function activeProvider(state, providers) {
-  return providers[state.provider] ?? providers.claude ?? Object.values(providers)[0];
+  return providers[state.provider] ?? providers[DEFAULT_PROVIDER] ?? providers.claude ?? Object.values(providers)[0];
 }
 
 export function providerList(providers) {
-  return Object.entries(providers).map(([name, p]) => ({ name, label: p.label || name }));
+  return Object.entries(providers).map(([name, p]) => ({ name, label: p.label || name, ...(p.cli ? { cli: p.cli } : {}) }));
 }

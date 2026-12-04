@@ -24,7 +24,7 @@ export function saveState(state) {
 
 export function createState(folder, { goal, existingCode, definitionOfDone = '' }) {
   const state = {
-    folder, goal, definitionOfDone, existingCode, provider: 'claude',
+    folder, goal, definitionOfDone, existingCode, provider: 'antigravity',
     status: 'running', resumeAt: null, maxAgents: 6, nextId: 1,
     tasks: [], messages: [], activity: [],
     agents: Object.fromEntries(ROLES.map((r) => [r, { status: 'idle', taskId: null }])),

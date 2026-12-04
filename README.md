@@ -80,7 +80,31 @@ Or press **Merge into main** (your checked-out branch) in the dashboard or on th
 
 ## Providers
 
-Every agent run is the installed `claude` CLI, so agentHerd can use anything Claude Code can: your subscription login, an Anthropic API key, Amazon Bedrock, Google Vertex, or an Anthropic-compatible endpoint (z.ai GLM, Kimi, DeepSeek, OpenRouter, ...).
+Every agent run uses either the installed `claude` CLI (Anthropic subscription, API key, Bedrock, Vertex, Kimi, Moonshot, OpenRouter, GLM) or the **Google Antigravity CLI (`agy`)** for your Google AI / Gemini 4 Neon subscription.
+
+### Google Antigravity (Gemini 4 Neon subscription — default)
+
+The built-in `antigravity` profile is the default provider. It uses the official Antigravity CLI (`agy`) and shares your local Antigravity App keyring sign-in automatically (no API key required):
+
+1. Install the Antigravity CLI once (if not installed yet):
+   ```sh
+   curl -fsSL https://antigravity.google/cli/install.sh | bash
+   ```
+2. Run `agentherd` as usual (or switch anytime between providers with `/provider antigravity`, `/provider claude`, etc., or the dashboard's **Provider** menu).
+
+Automatic cost/performance tiering maps `small` tasks, Researcher runs, and small reviews to `gemini-4-neon-low`, standard tasks and Lead planning to `gemini-4-neon-medium`, and complex tasks or retries to `gemini-4-neon-high`. Override any role anytime with `/model <role> gemini-4-neon-xhigh` or `/model reviewer gemini-4-carbon-low`, or customize tiers in `.agentherd/providers.json`:
+
+```json
+{
+  "profiles": {
+    "antigravity": {
+      "models": { "default": "gemini-4-neon-medium", "fast": "gemini-4-neon-low", "heavy": "gemini-4-neon-high" }
+    }
+  }
+}
+```
+
+### Claude Code & Anthropic-compatible providers
 
 A provider profile is a named set of environment variables plus optional model overrides, defined in `.agentherd/providers.json` (local, git-ignored):
 
@@ -101,7 +125,7 @@ A provider profile is a named set of environment variables plus optional model o
 }
 ```
 
-Built-in profiles: `claude` (current login/env, the default), `subscription` (ignore `ANTHROPIC_API_KEY` and use the login), `anthropic` (needs `ANTHROPIC_API_KEY` in the daemon's environment), `bedrock`, `vertex`, `kimi`, `moonshot` and `openrouter`. A profile replaces the daemon's provider-related variables, so switching back and forth cannot mix credentials; `claude` is the exception and inherits the daemon environment unchanged.
+Built-in profiles: `antigravity` (Google Antigravity CLI `agy` with Gemini 4 Neon, the default), `claude` (Claude Code current login/env), `subscription` (ignore `ANTHROPIC_API_KEY` and use the Claude login), `anthropic` (needs `ANTHROPIC_API_KEY` in the daemon's environment), `bedrock`, `vertex`, `kimi`, `moonshot` and `openrouter`. A profile replaces the daemon's provider-related variables, so switching back and forth cannot mix credentials; `antigravity` and `claude` inherit the daemon environment unchanged.
 
 ### Kimi and OpenRouter
 

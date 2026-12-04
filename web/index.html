@@ -105,7 +105,7 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
     <button id="stop">Stop</button>
     <button id="clear" title="Remove every task waiting in the backlog">Clear backlog</button>
     <label>Agents at once <select id="max"></select></label>
-    <label>Provider <select id="provider" title="Claude Code provider profile"></select></label>
+    <label>Provider <select id="provider" title="Agent provider profile"></select></label>
   </div>
 </header>
 <p id="banner" class="banner" hidden></p>
@@ -150,7 +150,8 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 const time=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
 const taskById=id=>S.tasks.find(t=>t.id===id);
 const fmtTokens=n=>n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
-const MODELS=[['','Default model'],['haiku','Haiku'],['sonnet','Sonnet'],['opus','Opus'],['fable','Fable']];
+const CLAUDE_MODELS=[['','Default model'],['haiku','Haiku'],['sonnet','Sonnet'],['opus','Opus'],['fable','Fable']];
+const AGY_MODELS=[['','Default (auto Neon tier)'],['gemini-4-neon-low','Gemini 4 Neon (Low)'],['gemini-4-neon-medium','Gemini 4 Neon (Medium)'],['gemini-4-neon-high','Gemini 4 Neon (High)'],['gemini-4-neon-xhigh','Gemini 4 Neon (XHigh)'],['gemini-4-carbon-low','Gemini 4 Carbon (Low)']];
 const agentEls={};
 
 function flash(m){const c=$('conn');c.hidden=false;c.textContent=m;clearTimeout(flashT);flashT=setTimeout(()=>{if(!down)c.hidden=true},8000)}
@@ -254,12 +255,14 @@ function render(){
   const pv=$('provider'),plist=Array.isArray(s.providers)?s.providers:[];
   const psig=plist.map(p=>p.name+'='+p.label).join('|');
   if(psig!==providerSig){providerSig=psig;pv.replaceChildren();for(const p of plist)pv.append(new Option(p.label,p.name));}
-  if(document.activeElement!==pv)pv.value=s.provider||'claude';
+  if(document.activeElement!==pv)pv.value=s.provider||'antigravity';
   const bn=$('banner');
   bn.hidden=s.status!=='limited'&&!s.goalReached;
   if(s.status==='limited')bn.textContent='Usage limit reached. The team resumes'+(s.resumeAt?' at '+new Date(s.resumeAt).toLocaleTimeString():' soon')+'.';
   else if(s.goalReached)bn.textContent='Goal reached: the team paused so it stops using tokens. Send a message or press Resume to keep going.';
 
+  const activeProv=plist.find(p=>p.name===s.provider);
+  const baseModels=activeProv&&activeProv.cli==='agy'?AGY_MODELS:CLAUDE_MODELS;
   const ag=$('agents');
   for(const [id,name] of Object.entries(ROLES)){
     let e=agentEls[id];
@@ -277,8 +280,9 @@ function render(){
     e.tok.textContent=fmtTokens((s.usage||{})[id])+' tokens';
     const cur=(s.models||{})[id]||'';
     if(document.activeElement!==e.model){
-      const opts=MODELS.some(([v])=>v===cur)?MODELS:[...MODELS,[cur,cur]];
-      if(e.model.options.length!==opts.length){e.model.replaceChildren(...opts.map(([v,l])=>new Option(l,v)))}
+      const opts=baseModels.some(([v])=>v===cur)?baseModels:[...baseModels,[cur,cur]];
+      const sig=opts.map(([v])=>v).join('|');
+      if(e.model.dataset.sig!==sig){e.model.dataset.sig=sig;e.model.replaceChildren(...opts.map(([v,l])=>new Option(l,v)))}
       e.model.value=cur;
     }
   }

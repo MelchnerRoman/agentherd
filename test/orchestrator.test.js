@@ -526,6 +526,7 @@ test('real runner + fake claude: usage-limit error pauses 15 min, stays paused u
   const o = createOrchestrator(state, { now: () => clock.t });
   try {
     process.env.AGENTHERD_CLAUDE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude');
+    process.env.AGENTHERD_AGY = process.env.AGENTHERD_CLAUDE;
     process.env.FAKE_MODE = 'limit';
     o.tick();
     // Lead and QA both start; wait until every run has reported back
@@ -543,7 +544,7 @@ test('real runner + fake claude: usage-limit error pauses 15 min, stays paused u
     o.tick();
     assert.equal(state.status, 'running');
     assert.ok(o.running.has('qa'));
-  } finally { o.stopAll(); delete process.env.FAKE_MODE; delete process.env.AGENTHERD_CLAUDE; }
+  } finally { o.stopAll(); delete process.env.FAKE_MODE; delete process.env.AGENTHERD_CLAUDE; delete process.env.AGENTHERD_AGY; }
 });
 
 test('raising maxAgents wakes an idle Lead; lowering does not', () => {

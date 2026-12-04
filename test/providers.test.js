@@ -16,11 +16,13 @@ const write = (folder, data) => {
 
 test('built-in profiles', () => {
   const p = defaultProviders();
-  assert.ok(p.claude && p.subscription && p.anthropic && p.bedrock && p.vertex);
+  assert.ok(p.claude && p.subscription && p.anthropic && p.bedrock && p.vertex && p.antigravity);
   assert.ok(p.kimi && p.moonshot && p.openrouter);
   assert.equal(p.claude.inherit, true);
+  assert.equal(p.antigravity.cli, 'agy');
+  assert.equal(p.antigravity.inherit, true);
   assert.deepEqual(providerList(p).map((x) => x.name).sort(),
-    ['anthropic', 'bedrock', 'claude', 'kimi', 'moonshot', 'openrouter', 'subscription', 'vertex']);
+    ['anthropic', 'antigravity', 'bedrock', 'claude', 'kimi', 'moonshot', 'openrouter', 'subscription', 'vertex']);
 });
 
 test('missing providers.json returns the built-ins', () => {
@@ -47,11 +49,11 @@ test('a file profile extends a built-in instead of replacing it', () => {
   assert.equal(p.kimi.models.default, 'k3.1-pro');
 });
 
-test('activeProvider falls back to claude', () => {
+test('activeProvider falls back to antigravity', () => {
   const p = defaultProviders();
   assert.equal(activeProvider({ provider: 'bedrock' }, p), p.bedrock);
-  assert.equal(activeProvider({}, p), p.claude);
-  assert.equal(activeProvider({ provider: 'missing' }, p), p.claude);
+  assert.equal(activeProvider({}, p), p.antigravity);
+  assert.equal(activeProvider({ provider: 'missing' }, p), p.antigravity);
 });
 
 test('a profile replaces the daemon provider env; claude inherits it', () => {
@@ -149,6 +151,12 @@ test('model overrides: role first, then default, then the built-in role model', 
   assert.equal(providerModel(or, ROLES.frontend, 'haiku'), 'anthropic/claude-haiku-4.5');
   assert.equal(providerModel(or, ROLES.frontend, 'sonnet'), 'anthropic/claude-sonnet-4.6');
   assert.equal(providerModel({ models: {} }, ROLES.frontend, 'haiku'), 'haiku');
+  // antigravity (Gemini 4 Neon) maps fast/default/heavy tiers cleanly
+  const agy = defaultProviders().antigravity;
+  assert.equal(providerModel(agy, ROLES.frontend, 'haiku', 'low'), 'gemini-4-neon-low');
+  assert.equal(providerModel(agy, ROLES.frontend, 'sonnet', 'medium'), 'gemini-4-neon-medium');
+  assert.equal(providerModel(agy, ROLES.frontend, 'sonnet', 'high'), 'gemini-4-neon-high');
+  assert.equal(providerModel(agy, ROLES.researcher), 'gemini-4-neon-low');
 });
 
 test('invalid providers.json is rejected with a useful error', () => {

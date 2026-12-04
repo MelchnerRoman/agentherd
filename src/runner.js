@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { SCHEMAS } from './roles.js';
 import { providerEnv, providerModel } from './providers.js';
@@ -33,7 +36,29 @@ export function toolsFor(role, { needsWeb = false, noTools = false } = {}) {
   return CODE_WORKER_TOOLS;
 }
 
-export function buildArgs(role, prompt, model = role.model, { effort = role.effort, needsWeb = false, noTools = false, maxBudgetUsd } = {}) {
+const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/i;
+
+export function resolveAgyBin() {
+  if (process.env.AGENTHERD_AGY) return process.env.AGENTHERD_AGY;
+  const local = path.join(os.homedir(), '.local', 'bin', 'agy');
+  return fs.existsSync(local) ? local : 'agy';
+}
+
+export function buildAgyArgs(role, prompt, model = role.model, { effort = role.effort, noTools = false } = {}) {
+  const header = `[Role instructions]\n${role.prompt}${noTools ? '\nDo not call any tools; answer directly from the prompt above.' : ''}`;
+  return [
+    '-p', `${header}\n\n${prompt}`,
+    '--output-format', 'stream-json',
+    '--json-schema', JSON.stringify(SCHEMAS[role.kind]),
+    '--disable-slash-commands',
+    ...(model ? ['--model', model] : []),
+    ...(effort && !EFFORT_SUFFIX.test(String(model ?? '')) ? ['--effort', effort] : []),
+    ...(role.kind === 'worker' ? ['--dangerously-skip-permissions'] : ['--mode', 'plan']),
+  ];
+}
+
+export function buildArgs(role, prompt, model = role.model, { effort = role.effort, needsWeb = false, noTools = false, maxBudgetUsd, cli = 'claude' } = {}) {
+  if (cli === 'agy') return buildAgyArgs(role, prompt, model, { effort, noTools });
   const allowed = toolsFor(role, { needsWeb, noTools });
   return [
     ...LEAN,
@@ -50,9 +75,36 @@ export function buildArgs(role, prompt, model = role.model, { effort = role.effo
   ];
 }
 
+const tryParseJson = (s) => {
+  if (typeof s !== 'string' || !s.trim()) return null;
+  try {
+    const v = JSON.parse(s.trim());
+    return v && typeof v === 'object' ? v : null;
+  } catch { return null; }
+};
+
+function normalizeAgyResult(r) {
+  const u = r.usage;
+  const usage = u ? {
+    // agy's input_tokens already includes cache_read_tokens (input_tokens + output_tokens == total_tokens)
+    input_tokens: Math.max(0, (u.input_tokens || 0) - (u.cache_read_tokens || 0)),
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: u.cache_read_tokens || 0,
+    output_tokens: u.output_tokens || 0,
+  } : undefined;
+  return {
+    type: 'result',
+    is_error: r.status !== 'SUCCESS',
+    structured_output: r.structured_output ?? tryParseJson(r.response),
+    result: r.error || r.response || '',
+    ...(usage ? { usage } : {}),
+  };
+}
+
 export function parseLine(line) {
   let m;
   try { m = JSON.parse(line); } catch { return {}; }
+  // Claude Code stream-json
   if (m?.type === 'result') return { result: m };
   if (m?.type === 'assistant') {
     const tu = m.message?.content?.find?.((c) => c.type === 'tool_use');
@@ -61,11 +113,20 @@ export function parseLine(line) {
       return { activity: `${tu.name} ${i.file_path ?? i.command ?? i.pattern ?? ''}`.slice(0, 120) };
     }
   }
+  // Antigravity CLI (agy) stream-json
+  if (m?.event === 'result' && m.result) return { result: normalizeAgyResult(m.result) };
+  if (m?.event === 'step_update' && m.step_update?.step_type === 'tool' && m.step_update.state !== 'ACTIVE') {
+    const su = m.step_update;
+    const ti = su.tool_info ?? {};
+    const p = ti.parameters ?? {};
+    const arg = p.Path ?? p.TargetFile ?? p.AbsolutePath ?? p.file_path ?? p.CommandLine ?? p.command ?? p.Query ?? p.pattern ?? '';
+    return { activity: `${su.tool_name || ti.name || 'tool'} ${arg}`.trim().slice(0, 120) };
+  }
   return {};
 }
 
 export const isLimitError = (r) =>
-  !!(r.is_error && /usage limit|rate limit|session limit|limit reached|out of usage|quota/i.test(r.result ?? ''));
+  !!(r.is_error && /usage limit|rate limit|session limit|limit reached|out of usage|quota|resource_exhausted|too many requests|out of credits/i.test(r.result ?? ''));
 
 const zoneParts = (zone, ms) => {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -154,12 +215,14 @@ function isPingPong(recent) {
 
 // model: the owner's per-role pick; it wins over the provider profile and suggested/role model
 export function runAgent({ role, prompt, cwd, onActivity, provider, model: picked, suggestedModel, effort, needsWeb = false, noTools = false, maxToolCalls = 0, maxBudgetUsd }) {
+  const cli = provider?.cli === 'agy' ? 'agy' : 'claude';
   const env = provider ? providerEnv(provider) : { ...process.env };
-  const model = picked || (provider ? providerModel(provider, role, suggestedModel) : (suggestedModel || role.model));
+  const model = picked || (provider ? providerModel(provider, role, suggestedModel, effort) : (suggestedModel || role.model));
   const eff = provider?.env?.CLAUDE_CODE_EFFORT_LEVEL ? undefined : (effort ?? role.effort);
+  const bin = cli === 'agy' ? resolveAgyBin() : (process.env.AGENTHERD_CLAUDE ?? 'claude');
   const child = spawn(
-    process.env.AGENTHERD_CLAUDE ?? 'claude',
-    buildArgs(role, prompt, model, { effort: eff, needsWeb, noTools, maxBudgetUsd }),
+    bin,
+    buildArgs(role, prompt, model, { effort: eff, needsWeb, noTools, maxBudgetUsd, cli }),
     { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   child.stdout.setEncoding('utf8');
@@ -201,7 +264,12 @@ export function runAgent({ role, prompt, cwd, onActivity, provider, model: picke
       const usage = usageOf(result);
       done({ ...r, ...(usage ? { usage } : {}), ...(model && (r.ok || usage || r.loopStopped) ? { usedModel: model } : {}) });
     };
-    child.on('error', (e) => resolve({ ok: false, error: e.message }));
+    child.on('error', (e) => resolve({
+      ok: false,
+      error: e.code === 'ENOENT' && cli === 'agy'
+        ? 'Antigravity CLI (agy) not found. Install it with: curl -fsSL https://antigravity.google/cli/install.sh | bash'
+        : e.message,
+    }));
     child.on('close', (code) => {
       if (buf) handle(buf);
       if (killed) return resolve({ ok: false, error: 'killed' });

@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 process.env.AGENTHERD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-home-'));
 process.env.AGENTHERD_CLAUDE = new URL('./fake-claude', import.meta.url).pathname;
+process.env.AGENTHERD_AGY = process.env.AGENTHERD_CLAUDE;
 const { createHub } = await import('../src/hub.js');
 const { readDaemon } = await import('../src/client.js');
 const { registerProject } = await import('../src/projects.js');

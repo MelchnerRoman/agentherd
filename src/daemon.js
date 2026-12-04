@@ -25,14 +25,14 @@ try { providers = loadProviders(folder); } catch (e) {
   log(state, 'agentHerd', `provider config ignored: ${e.message}`);
   saveState(state);
 }
-state.provider ??= 'claude';
+state.provider ??= 'antigravity';
 if (!Object.hasOwn(providers, state.provider)) {
-  log(state, 'agentHerd', `provider "${state.provider}" is not configured; using claude`);
-  state.provider = 'claude';
+  log(state, 'agentHerd', `provider "${state.provider}" is not configured; using antigravity`);
+  state.provider = 'antigravity';
 }
 try { providerEnv(providers[state.provider]); } catch (e) {
-  log(state, 'agentHerd', `provider "${state.provider}" is not usable (${e.message}); using claude`);
-  state.provider = 'claude';
+  log(state, 'agentHerd', `provider "${state.provider}" is not usable (${e.message}); using antigravity`);
+  state.provider = 'antigravity';
 }
 let timer = null;
 // is the team's work in the owner's branch yet? (git only; not saved in state.json)

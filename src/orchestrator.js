@@ -69,7 +69,7 @@ const DEFAULT_STATS = () => ({
 
 export function createOrchestrator(state, { run = runAgent, onChange = () => {}, now = Date.now, git = gitModule, providers = loadProviders(state.folder) } = {}) {
   state.leadIdle ??= false;
-  state.provider ??= 'claude';
+  state.provider ??= 'antigravity';
   state.proposals ??= [];
   state.usage ??= {};
   state.usageDetail ??= {};
@@ -157,7 +157,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         running.delete(role);
         idle(role);
         const used = res.usedModel || state.models[role] || suggestedModel || ROLES[role].model;
-        if (/haiku|mini|air|fast|k2\.6|kimi-for-coding/i.test(String(used))) state.stats.haikuRuns++;
+        if (/haiku|mini|air|fast|flash|k2\.6|kimi-for-coding|-low\b/i.test(String(used))) state.stats.haikuRuns++;
         else if (used) state.stats.sonnetRuns++;
         if (res.loopStopped) state.stats.loopsStopped++;
         if (res.usage) {
