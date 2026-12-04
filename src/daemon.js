@@ -9,6 +9,15 @@ import { registerProject } from './projects.js';
 import { defaultProviders, loadProviders, providerEnv, providerList } from './providers.js';
 
 const folder = path.resolve(process.argv[2] ?? '');
+const daemonFile = path.join(folder, '.agentherd', 'daemon.json');
+const startingFile = path.join(folder, '.agentherd', 'daemon.starting');
+const clearStarting = () => { try { fs.rmSync(startingFile, { force: true }); } catch {} };
+try {
+  fs.mkdirSync(path.dirname(startingFile), { recursive: true });
+  fs.writeFileSync(startingFile, JSON.stringify({ pid: process.pid }));
+} catch {}
+process.on('exit', clearStarting);
+
 const state = loadState(folder);
 if (!state) {
   console.error(`agentherd: no state in ${folder}/.agentherd/state.json`);
@@ -17,7 +26,6 @@ if (!state) {
 if (state.status === 'stopped') state.status = 'running';
 prepareRepo(folder);
 
-const daemonFile = path.join(folder, '.agentherd', 'daemon.json');
 const clients = new Set();
 let providers;
 try { providers = loadProviders(folder); } catch (e) {
@@ -194,6 +202,7 @@ server.on('error', (e) => {
 server.on('listening', () => {
   fs.mkdirSync(path.dirname(daemonFile), { recursive: true });
   fs.writeFileSync(daemonFile, JSON.stringify({ pid: process.pid, port: server.address().port }));
+  clearStarting();
   try { registerProject(folder); } catch (e) { log(state, 'agentHerd', `could not add this folder to the project list: ${e.message}`); }
   // side branches of tasks that got merged since are dead weight
   try { deleteConflictBranches(folder, state.tasks.filter((t) => t.status === 'done').map((t) => t.id)); } catch {}

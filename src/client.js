@@ -6,31 +6,50 @@ import { listProjects } from './projects.js';
 
 const daemonPath = new URL('./daemon.js', import.meta.url).pathname;
 const file = (folder) => path.join(folder, '.agentherd', 'daemon.json');
+const startingFile = (folder) => path.join(folder, '.agentherd', 'daemon.starting');
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
 
 export function readDaemon(folder) {
   let d;
   try { d = JSON.parse(fs.readFileSync(file(folder), 'utf8')); } catch { return null; }
-  try { process.kill(d.pid, 0); return d; } catch (e) {
-    if (e.code === 'EPERM') return d;
-    fs.rmSync(file(folder), { force: true });
-    return null;
-  }
+  if (pidAlive(d.pid)) return d;
+  fs.rmSync(file(folder), { force: true });
+  return null;
+}
+
+function readStarting(folder) {
+  let d;
+  try { d = JSON.parse(fs.readFileSync(startingFile(folder), 'utf8')); } catch { return null; }
+  if (pidAlive(d.pid)) return d;
+  fs.rmSync(startingFile(folder), { force: true });
+  return null;
 }
 
 export async function ensureDaemon(folder) {
   const logFile = path.join(folder, '.agentherd', 'daemon.log');
   let exited = false;
-  if (!readDaemon(folder)) {
+  if (!readDaemon(folder) && !readStarting(folder)) {
     fs.mkdirSync(path.dirname(logFile), { recursive: true });
     const fd = fs.openSync(logFile, 'a');
     const child = spawn(process.execPath, [daemonPath, folder], { detached: true, stdio: ['ignore', fd, fd], env: process.env });
     fs.closeSync(fd);
+    fs.writeFileSync(startingFile(folder), JSON.stringify({ pid: child.pid }));
     child.on('exit', () => { exited = true; });
     child.unref();
   }
-  for (let i = 0; i < 50 && !exited; i++) {
+  // Allow up to 60s for initial git init/worktree prep on large repos; fails immediately if the daemon exits early.
+  for (let i = 0; i < 600 && !exited; i++) {
     const d = readDaemon(folder);
     if (d) return { port: d.port };
+    if (i > 0 && !readStarting(folder)) {
+      const ready = readDaemon(folder);
+      if (ready) return { port: ready.port };
+      break;
+    }
     await new Promise((r) => setTimeout(r, 100));
   }
   let tail = '';

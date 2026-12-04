@@ -25,11 +25,12 @@ after(() => {
 });
 const gone = async (pid) => { for (let i = 0; i < 50; i++) { try { process.kill(pid, 0); } catch { return true; } await new Promise((r) => setTimeout(r, 100)); } return false; };
 
-test('ensureDaemon starts once', async () => {
+test('ensureDaemon starts once (even when called concurrently) and clears daemon.starting', async () => {
   const f = mk();
-  const a = await ensureDaemon(f), b = await ensureDaemon(f);
+  const [a, b] = await Promise.all([ensureDaemon(f), ensureDaemon(f)]);
   assert.equal(a.port, b.port);
   assert.equal(JSON.parse(fs.readFileSync(path.join(f, '.agentherd/daemon.json'))).pid, readDaemon(f).pid);
+  assert.equal(fs.existsSync(path.join(f, '.agentherd/daemon.starting')), false);
 });
 
 test('stale daemon.json is replaced', async () => {

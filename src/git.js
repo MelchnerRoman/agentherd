@@ -16,13 +16,21 @@ function addWorktree(folder, dir, branch, from) {
   else run(folder, 'worktree', 'add', '-b', branch, dir, from);
 }
 
+const EXCLUDE_DEFAULTS = ['.agentherd/', 'node_modules/', '.venv/', 'venv/', '__pycache__/', 'target/', '.DS_Store'];
+
 export function prepareRepo(folder) {
+  const initMarker = path.join(folder, '.agentherd', '.init-pending');
   const fresh = !fs.existsSync(path.join(folder, '.git'));
-  if (fresh) run(folder, 'init');
+  if (fresh) {
+    fs.mkdirSync(path.dirname(initMarker), { recursive: true });
+    fs.writeFileSync(initMarker, '1');
+    run(folder, 'init');
+  }
+  const shouldStage = fresh || fs.existsSync(initMarker);
   const exclude = path.resolve(folder, run(folder, 'rev-parse', '--git-path', 'info/exclude'));
   let cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
   fs.mkdirSync(path.dirname(exclude), { recursive: true });
-  for (const line of ['.agentherd/', 'node_modules/']) {
+  for (const line of EXCLUDE_DEFAULTS) {
     if (cur.split('\n').includes(line)) continue;
     const add = (cur && !cur.endsWith('\n') ? '\n' : '') + line + '\n';
     fs.appendFileSync(exclude, add);
@@ -30,9 +38,10 @@ export function prepareRepo(folder) {
   }
   if (!ok(folder, 'rev-parse', '--verify', '-q', 'HEAD')) {
     // a folder we just made a repo: commit its code so the team can see it; a user's empty repo stays theirs
-    if (fresh) run(folder, 'add', '-A');
+    if (shouldStage) run(folder, 'add', '-A');
     run(folder, ...IDENT, 'commit', '--allow-empty', '-m', 'chore: agentherd initial commit');
   }
+  fs.rmSync(initMarker, { force: true });
   run(folder, 'worktree', 'prune');
   if (!ok(folder, 'rev-parse', '--verify', '-q', 'refs/heads/agentherd')) run(folder, 'branch', 'agentherd', 'HEAD');
   const main = mainWorktreePath(folder);

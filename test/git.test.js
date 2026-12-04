@@ -105,6 +105,10 @@ test('prepareRepo on non-git folder with code commits that code', () => {
   fs.writeFileSync(path.join(f, 'app.js'), 'x');
   fs.mkdirSync(path.join(f, 'node_modules'));
   fs.writeFileSync(path.join(f, 'node_modules', 'dep.js'), 'x');
+  fs.mkdirSync(path.join(f, '.venv'));
+  fs.writeFileSync(path.join(f, '.venv', 'lib.py'), 'x');
+  fs.mkdirSync(path.join(f, 'target'));
+  fs.writeFileSync(path.join(f, 'target', 'build.bin'), 'x');
   fs.mkdirSync(path.join(f, '.agentherd'));
   fs.writeFileSync(path.join(f, '.agentherd', 'state.json'), '{}');
   prepareRepo(f);
@@ -112,6 +116,8 @@ test('prepareRepo on non-git folder with code commits that code', () => {
   assert.ok(fs.existsSync(path.join(wt, 'app.js')));
   assert.equal(git(f, 'ls-tree', '-r', '--name-only', 'agentherd'), 'app.js');
   assert.match(fs.readFileSync(path.join(f, '.git/info/exclude'), 'utf8'), /^node_modules\/$/m);
+  assert.match(fs.readFileSync(path.join(f, '.git/info/exclude'), 'utf8'), /^\.venv\/$/m);
+  assert.match(fs.readFileSync(path.join(f, '.git/info/exclude'), 'utf8'), /^target\/$/m);
 });
 
 test('prepareRepo on existing repo with zero commits does not add user files', () => {
