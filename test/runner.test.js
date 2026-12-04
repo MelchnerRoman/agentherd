@@ -27,8 +27,8 @@ test('buildArgs: role-specific tools drop Bash on lead/reviewer and WebSearch/We
   for (const r of [ROLES.lead, ROLES.reviewer]) {
     assert.deepEqual(tools(r), ['Read', 'Glob', 'Grep']);
   }
-  // qa pipes test output through tail/grep (e.g. `npm test 2>&1 | tail -15`); every part must be allowed
-  for (const t of ['Edit', 'Bash(npm *)', 'Bash(node *)', 'Bash(cargo *)', 'Bash(tail *)', 'Bash(grep *)', 'Bash(cat *)', 'Bash(head *)'])
+  // qa pipes test output through tail/grep and runs Python/Node/Rust/Go/etc. toolchains
+  for (const t of ['Edit', 'Bash(npm *)', 'Bash(node *)', 'Bash(cargo *)', 'Bash(python3 *)', 'Bash(pytest*)', 'Bash(uv *)', 'Bash(go *)', 'Bash(swift *)', 'Bash(make*)', 'Bash(tail *)', 'Bash(grep *)', 'Bash(cat *)', 'Bash(head *)'])
     assert.ok(tools(ROLES.qa).includes(t), t);
   assert.ok(!tools(ROLES.qa).includes('WebSearch'));
   assert.ok(!tools(ROLES.qa).includes('WebFetch'));
@@ -59,7 +59,7 @@ test('buildArgs: lean runs use --system-prompt, --no-session-persistence, --effo
   assert.equal(res[res.indexOf('--tools') + 1], 'Read,Glob,Grep,Bash,Edit,Write,WebSearch,WebFetch');
 });
 
-test('buildAgyArgs builds headless agy flags for workers vs read-only roles', () => {
+test('buildAgyArgs builds headless agy flags without --mode plan conflict', () => {
   const w = buildAgyArgs(ROLES.frontend, 'do task', 'gemini-4-neon-low', { effort: 'low' });
   assert.ok(w.includes('--output-format') && w[w.indexOf('--output-format') + 1] === 'stream-json');
   assert.ok(w.includes('--disable-slash-commands'));
@@ -70,8 +70,8 @@ test('buildAgyArgs builds headless agy flags for workers vs read-only roles', ()
   assert.ok(!w.includes('--effort'));
 
   const r = buildAgyArgs(ROLES.reviewer, 'review diff', 'gemini-4-neon', { effort: 'low', noTools: true });
-  assert.equal(r[r.indexOf('--mode') + 1], 'plan');
-  assert.ok(!r.includes('--dangerously-skip-permissions'));
+  assert.ok(r.includes('--dangerously-skip-permissions'));
+  assert.ok(!r.includes('--mode'));
   assert.equal(r[r.indexOf('--effort') + 1], 'low');
   assert.match(r[r.indexOf('-p') + 1], /Do not call any tools/);
 });

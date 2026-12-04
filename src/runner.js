@@ -10,9 +10,21 @@ import { providerEnv, providerModel } from './providers.js';
 const READ_FILES = ['Read', 'Glob', 'Grep'];
 const LEAD_TOOLS = READ_FILES;
 const REVIEWER_TOOLS = READ_FILES;
-const READ_ONLY = [...READ_FILES, 'Bash(git log*)', 'Bash(git diff*)', 'Bash(git status*)',
-  'Bash(ls *)', 'Bash(cat *)', 'Bash(head *)', 'Bash(tail *)', 'Bash(grep *)', 'Bash(wc *)', 'Bash(sed -n *)'];
-const CODE_WORKER_TOOLS = [...READ_ONLY, 'Edit', 'Write', 'Bash(npm *)', 'Bash(npx *)', 'Bash(node *)', 'Bash(cargo *)'];
+const READ_ONLY = [...READ_FILES, 'Bash(git log*)', 'Bash(git diff*)', 'Bash(git status*)', 'Bash(git show*)',
+  'Bash(ls *)', 'Bash(cat *)', 'Bash(head *)', 'Bash(tail *)', 'Bash(grep *)', 'Bash(wc *)', 'Bash(sed -n *)', 'Bash(find *)', 'Bash(which *)'];
+const LANG_TOOLS = [
+  // JS / TS
+  'Bash(npm *)', 'Bash(npx *)', 'Bash(node *)', 'Bash(pnpm *)', 'Bash(yarn *)', 'Bash(bun *)', 'Bash(deno *)',
+  // Python
+  'Bash(python *)', 'Bash(python3 *)', 'Bash(pytest*)', 'Bash(pip *)', 'Bash(pip3 *)', 'Bash(uv *)', 'Bash(poetry *)', 'Bash(ruff *)', 'Bash(mypy *)',
+  'Bash(.venv/bin/*)', 'Bash(venv/bin/*)',
+  // Rust, Go, C/C++, Swift, JVM, .NET, Ruby, PHP, Elixir, Zig & build tools
+  'Bash(cargo *)', 'Bash(rustc *)', 'Bash(go *)', 'Bash(make*)', 'Bash(cmake *)', 'Bash(gcc *)', 'Bash(g++ *)', 'Bash(clang *)',
+  'Bash(swift *)', 'Bash(java *)', 'Bash(javac *)', 'Bash(mvn *)', 'Bash(gradle *)', 'Bash(./gradlew *)',
+  'Bash(dotnet *)', 'Bash(ruby *)', 'Bash(bundle *)', 'Bash(rspec*)', 'Bash(php *)', 'Bash(composer *)', 'Bash(mix *)', 'Bash(zig *)',
+  'Bash(mkdir *)', 'Bash(cp *)', 'Bash(mv *)', 'Bash(touch *)',
+];
+const CODE_WORKER_TOOLS = [...READ_ONLY, 'Edit', 'Write', ...LANG_TOOLS];
 const WEB_TOOLS = ['WebSearch', 'WebFetch'];
 
 // Minimal headless runs: no user MCP servers, skills, plugins, hooks, chrome, or session files.
@@ -53,7 +65,9 @@ export function buildAgyArgs(role, prompt, model = role.model, { effort = role.e
     '--disable-slash-commands',
     ...(model ? ['--model', model] : []),
     ...(effort && !EFFORT_SUFFIX.test(String(model ?? '')) ? ['--effort', effort] : []),
-    ...(role.kind === 'worker' ? ['--dangerously-skip-permissions'] : ['--mode', 'plan']),
+    // Note: --mode plan has no effect with --disable-slash-commands and causes headless agy
+    // to abort on any command permission check; role read-only rules are enforced via instructions.
+    '--dangerously-skip-permissions',
   ];
 }
 

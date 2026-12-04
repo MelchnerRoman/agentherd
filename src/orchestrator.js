@@ -130,8 +130,8 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     }
     const heavy = totalLines > LARGE_REVIEW_LINES || round > 0;
     return heavy
-      ? { suggestedModel: 'sonnet', effort: 'medium', noTools: false, maxToolCalls: 8 }
-      : { suggestedModel: 'haiku', effort: 'low', noTools: false, maxToolCalls: 8 };
+      ? { suggestedModel: 'sonnet', effort: 'medium', noTools: false, maxToolCalls: 20 }
+      : { suggestedModel: 'haiku', effort: 'low', noTools: false, maxToolCalls: 20 };
   }
 
   // prepare() may throw (git); onFail(msg) handles both start errors and result-handling errors
@@ -384,7 +384,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         sections.push(`Blocked tasks (drop or replace via dropTaskIds/newTasks):\n${list(blocked.map((t) => `T${t.id} [${t.role}] ${t.title} (notes: ${t.notes.slice(-NOTE_PROMPT_CAP).join(' | ')})`))}`);
       }
       sections.push(`Up to ${state.maxAgents} agents work at once (one per role). Plan QA tasks only for features that are already done.`);
-      return { cwd, prompt: sections.join('\n\n'), effort: leadEffort, maxToolCalls: 12 };
+      return { cwd, prompt: sections.join('\n\n'), effort: leadEffort, maxToolCalls: 20 };
     }, (res) => {
       if (!res.ok) return failLead(res.error);
       const { summary, newTasks, dropTaskIds = [], goalReached = false } = res.output;

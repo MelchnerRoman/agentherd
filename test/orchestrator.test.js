@@ -722,7 +722,7 @@ test('reviewer routes small diffs to haiku/low zero-tool mode and round 2+ to so
   assert.equal(last('reviewer').suggestedModel, 'sonnet');
   assert.equal(last('reviewer').effort, 'medium');
   assert.equal(last('reviewer').noTools, false);
-  assert.equal(last('reviewer').maxToolCalls, 8);
+  assert.equal(last('reviewer').maxToolCalls, 20);
 });
 
 test('direct isolated task auto-extracts existing repo files and does not wake Lead when finished', async () => {
