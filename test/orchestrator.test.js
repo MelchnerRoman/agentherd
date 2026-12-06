@@ -15,7 +15,7 @@ const failed = { ok: true, output: { status: 'failed', summary: 'nope', newTasks
 const review = (approved, notes = 'fix it') => ({ ok: true, output: { approved, notes, newTasks: [] } });
 const plan = (newTasks = [], dropTaskIds = []) => ({ ok: true, output: { summary: 'plan', newTasks, dropTaskIds } });
 
-function setup({ tasks = [], maxAgents = 6, status = 'running', git, providers, verify } = {}) {
+function setup({ tasks = [], maxAgents = 6, status = 'running', git, providers, verify, verifyPasses } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-orch-'));
   gitModule.prepareRepo(folder);
   const state = createState(folder, { goal: 'build a todo app', existingCode: false });
@@ -43,7 +43,7 @@ function setup({ tasks = [], maxAgents = 6, status = 'running', git, providers, 
   };
   const clock = { t: 1_000_000 };
   let changes = 0;
-  const o = createOrchestrator(state, { run, now: () => clock.t, onChange: () => changes++, git, ...(providers ? { providers } : {}), ...(verify ? { verify } : {}) });
+  const o = createOrchestrator(state, { run, now: () => clock.t, onChange: () => changes++, git, ...(providers ? { providers } : {}), ...(verify ? { verify } : {}), ...(verifyPasses ? { verifyPasses } : {}) });
   const last = (role) => calls.filter((c) => c.role === role).at(-1);
   const count = (role) => calls.filter((c) => c.role === role).length;
   return { folder, state, o, calls, clock, last, count, changes: () => changes };
@@ -299,14 +299,15 @@ test('lead returning no tasks is not re-run until a task finishes', async () => 
   assert.equal(count('lead'), 2);
 });
 
-test('lead failure is not re-run until a task finishes', async () => {
-  const { state, o, last, count } = setup();
+test('lead failure is not re-run until a task finishes (and its backoff is over)', async () => {
+  const { state, o, last, count, clock } = setup();
   o.tick();
   await last('lead').resolve({ ok: false, error: 'boom' });
   assert.equal(state.leadIdle, true);
   assert.equal(count('lead'), 1);
   assert.ok(state.activity.some((a) => /boom/.test(a.text)));
   addTask(state, { title: 'x', description: 'y', role: 'backend', createdBy: 'test' });
+  clock.t += 31_000;
   o.tick();
   await last('backend').resolve(done());
   await last('reviewer').resolve(review(true));
@@ -883,4 +884,86 @@ test('rules: rejections reach the Lead, its rules land in .agentherd/rules.md an
 test('cheap-model counter: gemini tiers by suffix, not by the "mini" in gemini', () => {
   for (const m of ['haiku', 'gemini-4-neon-low', 'gpt-4o-mini', 'gemini-2.5-flash']) assert.ok(CHEAP_MODEL.test(m), m);
   for (const m of ['sonnet', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'opus']) assert.ok(!CHEAP_MODEL.test(m), m);
+});
+
+test('hold: an update waiting to restart starts no new agents; idleNow once they finish', async () => {
+  const { o, last, count } = setup({ tasks: [{ role: 'frontend' }, { role: 'backend' }], maxAgents: 1 });
+  o.tick();
+  assert.equal(o.idleNow(), false);
+  o.hold(true);
+  await last('frontend').resolve(failed);
+  o.tick();
+  assert.equal(count('backend'), 0);
+  assert.equal(o.idleNow(), true);
+  o.hold(false);
+  assert.ok(o.running.size > 0);
+});
+
+test('a failing Lead backs off even with an unread owner message (no 1/s retry loop)', async () => {
+  const { state, o, clock, last, count } = setup();
+  o.sendMessage('do something');
+  await last('lead').resolve({ ok: false, error: 'API Error: 500' });
+  o.tick(); o.tick();
+  assert.equal(count('lead'), 1);
+  assert.equal(state.messages.at(-1).read, false);
+  clock.t += 31_000;
+  o.tick();
+  assert.equal(count('lead'), 2);
+  await last('lead').resolve({ ok: false, error: 'API Error: 500' });
+  clock.t += 31_000;
+  o.tick();
+  assert.equal(count('lead'), 2); // second failure: 1 min
+  clock.t += 30_000;
+  o.tick();
+  assert.equal(count('lead'), 3);
+});
+
+// the owner's checkout (the project folder itself) gets a commit the team has not seen
+function ownerCommit(folder, file, body) {
+  fs.writeFileSync(path.join(folder, file), body);
+  execFileSync('git', ['add', '-A'], { cwd: folder });
+  execFileSync('git', ['-c', 'user.name=o', '-c', 'user.email=o@o', 'commit', '-qm', `owner: ${file}`], { cwd: folder });
+}
+
+test('sync: the owner\'s new commits flow into agentherd before work starts', () => {
+  const { state, o } = setup({ status: 'running' });
+  ownerCommit(state.folder, 'owner.txt', 'mine\n');
+  o.tick();
+  assert.ok(fs.existsSync(path.join(gitModule.mainWorktreePath(state.folder), 'owner.txt')));
+  assert.ok(state.activity.some((a) => /brought 1 new commit from/.test(a.text)));
+});
+
+test('sync: a conflict becomes a task; markers and a failing suite keep it open; resolved, it merges', async () => {
+  let pass = { ok: false, note: 'test check: suite fails' };
+  const { state, o, last } = setup({ verifyPasses: async () => pass });
+  const main = gitModule.mainWorktreePath(state.folder);
+  fs.writeFileSync(path.join(main, 'a.txt'), 'team\n');
+  gitModule.commitAll(main, 'team change');
+  ownerCommit(state.folder, 'a.txt', 'owner\n');
+  o.tick();
+  const t = state.tasks.find((x) => x.sync);
+  assert.ok(t, 'a resolve task');
+  assert.deepEqual(t.files, ['a.txt']);
+  const w = last(t.role);
+  assert.match(fs.readFileSync(path.join(w.cwd, 'a.txt'), 'utf8'), /<<<<<<< /);
+  // 1) still has markers
+  await w.resolve(done({ testCommand: 'npm test' }), { change: false });
+  assert.match(t.notes.at(-1), /conflict markers are still in: a.txt/);
+  // 2) resolved, but the suite fails
+  const w2 = last(t.role);
+  fs.writeFileSync(path.join(w2.cwd, 'a.txt'), 'team\nowner\n');
+  await w2.resolve(done({ testCommand: 'npm test' }), { change: false });
+  await flush();
+  assert.match(t.notes.at(-1), /suite fails/);
+  assert.equal(t.status, 'blocked'); // attempts: 2
+  // 3) the owner restarts it; resolved and green: merged, agentherd now holds both sides
+  pass = { ok: true };
+  o.restartTask(t.id);
+  const w3 = last(t.role);
+  fs.writeFileSync(path.join(w3.cwd, 'a.txt'), 'team\nowner\n');
+  await w3.resolve(done({ testCommand: 'npm test' }), { change: false });
+  await flush();
+  assert.equal(t.status, 'done');
+  assert.equal(fs.readFileSync(path.join(main, 'a.txt'), 'utf8'), 'team\nowner\n');
+  assert.equal(Number(execFileSync('git', ['rev-list', '--count', `agentherd..HEAD`], { cwd: state.folder, encoding: 'utf8' })), 0);
 });

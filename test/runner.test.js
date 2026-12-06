@@ -222,3 +222,9 @@ test('kill resolves with killed', async () => {
   setTimeout(() => h.kill(), 50);
   try { assert.deepEqual(await h.promise, { ok: false, error: 'killed' }); } finally { delete process.env.FAKE_MODE; }
 });
+
+test('isLimitError: running out of provider credits pauses instead of failing', () => {
+  assert.ok(isLimitError({ is_error: true, result: 'API Error: 402 This request requires more credits, or fewer max_tokens.' }));
+  assert.ok(isLimitError({ is_error: true, result: 'Insufficient balance' }));
+  assert.ok(!isLimitError({ is_error: true, result: 'exit code 1' }));
+});

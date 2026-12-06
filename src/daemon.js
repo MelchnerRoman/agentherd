@@ -7,6 +7,8 @@ import { createOrchestrator } from './orchestrator.js';
 import { ROLES } from './roles.js';
 import { registerProject } from './projects.js';
 import { defaultProviders, loadProviders, providerEnv, providerList } from './providers.js';
+import { spawn } from 'node:child_process';
+import { watchCode } from './selfupdate.js';
 
 const folder = path.resolve(process.argv[2] ?? '');
 const daemonFile = path.join(folder, '.agentherd', 'daemon.json');
@@ -82,6 +84,24 @@ const readJson = (req) => new Promise((resolve, reject) => {
     } catch { reject(Object.assign(new Error('bad json'), { status: 400 })); }
   });
 });
+
+// Hand over to a fresh process on the same port; dashboards and the terminal view reconnect by themselves.
+function restartOnNewCode() {
+  log(state, 'agentHerd', 'agentHerd was updated; restarting on the new code');
+  saveState(state);
+  const port = server.address().port;
+  server.close();
+  for (const res of clients) res.destroy();
+  fs.rmSync(daemonFile, { force: true });
+  process.off('exit', clearStarting); // the starting file below belongs to the new process
+  const fd = fs.openSync(path.join(folder, '.agentherd', 'daemon.log'), 'a');
+  const child = spawn(process.execPath, process.argv.slice(1), {
+    detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, AGENTHERD_PORT: String(port) },
+  });
+  fs.writeFileSync(startingFile, JSON.stringify({ pid: child.pid })); // so `agentherd` waits instead of spawning a second one
+  child.unref();
+  process.exit(0);
+}
 
 function shutdown() {
   orch.stopAll();
@@ -194,7 +214,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-let port = 4321;
+let port = Number(process.env.AGENTHERD_PORT) || 4321; // a self-restart keeps its port so dashboards reconnect
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE' && port < 4340) server.listen(++port, '127.0.0.1');
   else { console.error(e); process.exit(1); }
@@ -209,7 +229,13 @@ server.on('listening', () => {
   orch.recover();
   orch.tick();
   refreshMerge();
-  setInterval(() => { orch.tick(); refreshMerge(); }, 5000);
+  const checkCode = watchCode({
+    canRestart: orch.idleNow,
+    hold: (on) => { orch.hold(on); if (on && !orch.idleNow()) { log(state, 'agentHerd', 'agentHerd was updated; restarting once the running agents finish'); saveState(state); push(); } },
+    restart: restartOnNewCode,
+    log: (text) => { log(state, 'agentHerd', text); saveState(state); push(); },
+  });
+  setInterval(() => { orch.tick(); refreshMerge(); checkCode(); }, 5000);
 });
 // stderr goes to .agentherd/daemon.log; the activity feed is what the owner actually sees
 const report = (kind) => (e) => {

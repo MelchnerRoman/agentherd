@@ -9,8 +9,21 @@ const wtRoot = (folder) => path.join(folder, '.agentherd', 'worktrees');
 
 export const mainWorktreePath = (folder) => path.join(wtRoot(folder), '_main');
 
+const commonDir = (dir) => fs.realpathSync(path.resolve(dir, run(dir, 'rev-parse', '--git-common-dir')));
+
+// A worktree folder still linked to another repository (the project was moved, or its old path got a
+// new .git): git would run every command there. Move it aside, so nothing in it is lost, and start over.
+function linkedHere(folder, dir) {
+  let theirs = null;
+  try { theirs = commonDir(dir); } catch {}
+  if (theirs === commonDir(folder)) return true;
+  fs.renameSync(dir, `${dir}.unlinked-${Date.now()}`);
+  ok(folder, 'worktree', 'prune');
+  return false;
+}
+
 function addWorktree(folder, dir, branch, from) {
-  if (fs.existsSync(dir)) return;
+  if (fs.existsSync(dir) && linkedHere(folder, dir)) return;
   fs.mkdirSync(wtRoot(folder), { recursive: true });
   if (ok(folder, 'rev-parse', '--verify', '-q', `refs/heads/${branch}`)) run(folder, 'worktree', 'add', dir, branch);
   else run(folder, 'worktree', 'add', '-b', branch, dir, from);
@@ -152,6 +165,43 @@ export function deleteConflictBranches(folder, taskIds) {
     if (m && ids.has(m[1])) ok(folder, 'branch', '-D', b);
   }
 }
+
+// Bring the owner's new commits into agentherd, so the team builds on current code.
+// A conflict changes nothing here and returns the conflicting files.
+export function syncFromOwner(folder) {
+  const branch = run(folder, 'rev-parse', '--abbrev-ref', 'HEAD');
+  if (branch === 'HEAD' || branch === 'agentherd') return { ok: true, merged: false };
+  const behind = Number(run(folder, 'rev-list', '--count', `agentherd..${branch}`));
+  if (!behind) return { ok: true, merged: false };
+  const main = mainWorktreePath(folder);
+  run(main, 'reset', '--hard');
+  run(main, 'clean', '-fd');
+  try {
+    run(main, ...IDENT, 'merge', branch, '-m', `Sync: merge ${branch} into agentherd`);
+  } catch (e) {
+    const merging = ok(main, 'rev-parse', '-q', '--verify', 'MERGE_HEAD');
+    const files = merging ? run(main, 'diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean) : [];
+    if (merging) ok(main, 'merge', '--abort');
+    if (files.length) return { ok: false, branch, behind, files };
+    throw e;
+  }
+  return { ok: true, merged: true, branch, behind, commit: run(main, 'rev-parse', '--short', 'HEAD') };
+}
+
+// A task worktree with the owner's branch merged in and the conflict markers committed, for an agent to resolve.
+export function conflictTaskWorktree(folder, taskId, branch) {
+  const dir = taskWorktree(folder, taskId);
+  if (commitsAhead(dir) > 0) return dir; // set up already (a retry)
+  try { run(dir, ...IDENT, 'merge', '--no-edit', branch); } catch {}
+  run(dir, 'add', '-A');
+  run(dir, ...IDENT, 'commit', '--no-verify', '-m', `Merge ${branch} into agentherd (conflicts to resolve)`);
+  return dir;
+}
+
+// files that still hold conflict markers
+export const conflictMarkers = (dir) => {
+  try { return run(dir, 'grep', '-l', '-E', '^(<<<<<<<|>>>>>>>) ').split('\n').filter(Boolean); } catch { return []; }
+};
 
 // How far the owner's checked-out branch is from agentherd: which task merges are not in it yet.
 export function mergeStatus(folder) {

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { loadState, saveState, createState, addTask, counts, log } from '../src/store.js';
 
 const tmp = () => fs.mkdtempSync(os.tmpdir() + '/ah-');
@@ -91,4 +92,16 @@ test('task status transitions are reflected in counts and persist', () => {
 
 test('loadState missing returns null', () => {
   assert.equal(loadState(tmp()), null);
+});
+
+test('loadState: a moved project saves where it is now, not at the stored old path', () => {
+  const old = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-old-'));
+  const s = createState(old, { goal: 'g', existingCode: false });
+  const moved = old + '-moved';
+  fs.renameSync(old, moved);
+  const loaded = loadState(moved);
+  assert.equal(loaded.folder, moved);
+  saveState(loaded);
+  assert.equal(fs.existsSync(old), false);
+  assert.ok(s);
 });

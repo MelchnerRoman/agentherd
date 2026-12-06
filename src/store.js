@@ -8,7 +8,10 @@ const statePath = (folder) => path.join(folder, '.agentherd', 'state.json');
 
 export function loadState(folder) {
   try {
-    return JSON.parse(fs.readFileSync(statePath(folder), 'utf8'));
+    const state = JSON.parse(fs.readFileSync(statePath(folder), 'utf8'));
+    // a moved project: the stored path is stale, and saving there would recreate the old folder
+    state.folder = path.resolve(folder);
+    return state;
   } catch (e) {
     if (e.code === 'ENOENT') return null;
     throw e;

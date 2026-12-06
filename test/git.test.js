@@ -364,3 +364,24 @@ test('repoSnapshot lists tracked files and summarizes overflow; hasMergeConflict
   assert.equal(hasMergeConflict(f, 2), true);
   assert.equal(git(main, 'status', '--porcelain'), '');
 });
+
+test('a moved project: worktrees still linked to the old path are set aside and recreated here', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-move-'));
+  const old = path.join(root, 'old');
+  fs.mkdirSync(old);
+  execFileSync('git', ['init', '-q'], { cwd: old });
+  fs.writeFileSync(path.join(old, 'a.txt'), 'a\n');
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'x', '--allow-empty'], { cwd: old });
+  prepareRepo(old);
+  const moved = path.join(root, 'new');
+  fs.renameSync(old, moved);
+  fs.mkdirSync(old);
+  execFileSync('git', ['init', '-q'], { cwd: old }); // something recreated the old path as a repo
+  const main = prepareRepo(moved);
+  assert.equal(fs.realpathSync(execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: main, encoding: 'utf8' }).trim()), fs.realpathSync(path.join(moved, '.git')));
+  assert.ok(fs.readdirSync(path.dirname(main)).some((d) => d.startsWith('_main.unlinked-')));
+  const t = taskWorktree(moved, 1);
+  fs.writeFileSync(path.join(t, 'b.txt'), 'b\n');
+  commitAll(t, 'T1');
+  assert.equal(mergeTask(moved, 1, 'T1').ok, true);
+});

@@ -5,7 +5,7 @@ import { ROLES } from './roles.js';
 import { runAgent } from './runner.js';
 import { activeProvider, loadProviders } from './providers.js';
 import { addTask, saveState, log } from './store.js';
-import { failFirst, fingerprint, restoreWorktree, weakenedTests } from './verify.js';
+import { failFirst, fingerprint, passes, restoreWorktree, weakenedTests } from './verify.js';
 
 const WORKERS = Object.values(ROLES).filter((r) => r.kind === 'worker').map((r) => r.id);
 const WORKER_SET = new Set(WORKERS);
@@ -72,7 +72,7 @@ const DEFAULT_STATS = () => ({
   haikuRuns: 0, sonnetRuns: 0, conflictPreempts: 0, loopsStopped: 0,
 });
 
-export function createOrchestrator(state, { run = runAgent, onChange = () => {}, now = Date.now, git = gitModule, providers = loadProviders(state.folder), verify = failFirst } = {}) {
+export function createOrchestrator(state, { run = runAgent, onChange = () => {}, now = Date.now, git = gitModule, providers = loadProviders(state.folder), verify = failFirst, verifyPasses = passes } = {}) {
   state.leadIdle ??= false;
   state.provider ??= 'antigravity';
   state.proposals ??= [];
@@ -82,6 +82,31 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
   state.rejections ??= [];
   state.stats = { ...DEFAULT_STATS(), ...(state.stats ?? {}) };
   const running = new Map();
+  let held = false; // an agentHerd update is waiting for the running agents to finish
+  let lastSync = -Infinity;
+  const SYNC_EVERY = 60_000;
+
+  // Keep agentherd on top of the owner's branch; a conflict becomes a task for the team.
+  function syncOwner() {
+    if (now() - lastSync < SYNC_EVERY || !git.syncFromOwner) return;
+    lastSync = now();
+    if (state.tasks.some((t) => t.sync && t.status !== 'done')) return; // one resolution at a time
+    let r;
+    try { r = git.syncFromOwner(state.folder); } catch (e) { return emit('agentHerd', `could not bring in your branch's new commits: ${e.message}`); }
+    if (r.ok) {
+      if (r.merged) emit('agentHerd', `brought ${r.behind} new commit${r.behind === 1 ? '' : 's'} from ${r.branch} into the team's branch (${r.commit})`);
+      return;
+    }
+    const task = addTask(state, {
+      title: `Resolve conflicts merging ${r.branch} into the team's work`,
+      description: `Your branch already merges ${r.branch} (the owner's newest code) into agentherd; the conflict markers are committed in: ${r.files.join(', ')}. ` +
+        `Resolve every conflict so both sides' changes survive (the owner's commits and the team's work), remove all markers, run the project's FULL test suite and return its command in testCommand. Do not drop either side's features.`,
+      role: 'backend', createdBy: 'agentHerd', files: r.files, complexity: 'large',
+    });
+    task.sync = r.branch;
+    try { git.conflictTaskWorktree(state.folder, task.id, r.branch); } catch (e) { task.notes.push(`could not prepare the merge: ${e.message}`); }
+    emit('agentHerd', `${r.branch} has ${r.behind} new commit${r.behind === 1 ? '' : 's'} that conflict with the team's work in ${r.files.join(', ')}; T${task.id} resolves them`);
+  }
 
   const emit = (agent, text) => { log(state, agent, text); saveState(state); onChange(); };
   const name = (role) => ROLES[role].name;
@@ -129,8 +154,11 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     fs.writeFileSync(rulesFile(), text + '\n');
     emit(name('lead'), `updated team rules (.agentherd/rules.md):\n${text}`);
   };
+  let leadFailures = 0, leadRetryAt = 0;
   const failLead = (msg) => {
     state.leadIdle = true; // don't respawn a failing Lead in a tight loop
+    // an unread owner message wakes the Lead past leadIdle, so back off by time too: 30 s, 1, 2 … 15 min
+    leadRetryAt = now() + Math.min(30_000 * 2 ** leadFailures++, 15 * 60_000);
     emit(name('lead'), `planning failed: ${msg}`);
   };
 
@@ -299,12 +327,38 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     return files.length > 0 && (files.every((f) => DOCS_OR_TESTS.test(f.file)) || files.reduce((n, f) => n + f.lines, 0) <= TRIVIAL_LINES);
   };
 
+  // A conflict resolution: no markers left and the full suite passes, then it merges without a review
+  // (its diff is mostly the owner's own commits).
+  function finishSync(role, task, cwd, testCommand) {
+    const left = git.conflictMarkers(cwd);
+    if (left.length) return failTask(role, task, `conflict markers are still in: ${left.join(', ')}`, 'backlog');
+    const cmd = String(testCommand ?? '').trim();
+    if (!cmd || /^none\b/i.test(cmd)) return failTask(role, task, 'run the full test suite and return its command in testCommand', 'backlog');
+    task.verifying = true;
+    emit('agentHerd', `T${task.id}: running \`${cmd}\` on the merged code`);
+    verifyPasses(cwd, cmd)
+      .then((r) => r, (e) => ({ ok: false, note: `test check error: ${e.message}` }))
+      .then((r) => {
+        task.verifying = false;
+        if (task.status !== 'in_progress') return;
+        if (!r.ok) return failTask(role, task, r.note, 'backlog');
+        merge(task, role, `resolved the conflicts with ${task.sync} (\`${cmd}\` passes) and merged`, (note, text) => {
+          task.reviewRounds++;
+          task.notes.push(note);
+          settle(task, task.reviewRounds >= 3, 'backlog');
+          emit(name(role), `${text} (${task.status}): ${note}`);
+        });
+      })
+      .catch((e) => failTask(role, task, `orchestrator error: ${e.message}`, 'backlog'))
+      .finally(() => { saveState(state); onChange(); tick(); });
+  }
+
   function startWorker(role) {
     const task = state.tasks.find((t) => t.status === 'backlog' && t.role === role && !t.verifying);
     if (!task) return;
     let cwd;
     start(role, task, `working on T${task.id}: ${task.title}`, () => {
-      cwd = git.taskWorktree(state.folder, task.id);
+      cwd = task.sync ? git.conflictTaskWorktree(state.folder, task.id, task.sync) : git.taskWorktree(state.folder, task.id);
       task.status = 'in_progress';
       task.branch = `task-${task.id}`;
       // Isolate context: direct owner tasks or tasks with explicit context do not drag along the global project Goal.
@@ -346,6 +400,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       propose(res.output.newTasks, role);
       if (res.output.status !== 'done') return failTask(role, task, res.output.summary, 'backlog');
       git.commitAll(cwd, `T${task.id}: ${task.title}`);
+      if (task.sync) return finishSync(role, task, cwd, res.output.testCommand);
       if (git.commitsAhead(cwd) === 0) {
         task.status = 'done';
         task.notes.push('no changes needed');
@@ -391,7 +446,9 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
           task.verifying = false;
           if (task.status !== 'in_progress') return; // restarted or stopped meanwhile
           if (!r.ok) return failTask(role, task, r.note, 'backlog');
-          task.testCheck = `\`${cmd}\` passes with the change and fails without it`;
+          task.testCheck = r.inconclusive
+            ? `\`${cmd}\` passes with the change; without it no tests ran (the test sits in a changed source file), so judge the test yourself`
+            : `\`${cmd}\` passes with the change and fails without it`;
           finish();
         })
         .catch((e) => failTask(role, task, `orchestrator error: ${e.message}`, 'backlog'))
@@ -408,7 +465,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     const unread = state.messages.filter((m) => !m.read);
     const saturated = active.length >= state.maxAgents && !blocked.length && !state.proposals.length;
     // an owner message wakes the Lead right away, past the backlog and agent limits
-    if (running.has('lead')) return;
+    if (running.has('lead') || now() < leadRetryAt) return;
     if (!unread.length && (!free('lead') || state.leadIdle || backlog.length >= 3 || researchOpen || saturated)) return;
     const proposals = state.proposals.slice();
     const doneTasks = state.tasks.filter((t) => t.status === 'done');
@@ -457,6 +514,8 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       return { cwd, prompt: sections.join('\n\n'), effort: leadEffort, maxToolCalls: 20 };
     }, (res) => {
       if (!res.ok) return failLead(res.error);
+      leadFailures = 0;
+      leadRetryAt = 0;
       const { summary, newTasks, dropTaskIds = [], goalReached = false, rules } = res.output;
       for (const m of unread) m.read = true;
       for (const r of state.rejections) r.fresh = false;
@@ -514,7 +573,8 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       state.resumeAt = null;
       emit('agentHerd', 'usage limit over; resuming');
     }
-    if (state.status !== 'running') return;
+    if (state.status !== 'running' || held) return;
+    syncOwner();
     startReviewer();
     for (const role of WORKERS) if (free(role)) startWorker(role);
     startLead();
@@ -593,5 +653,9 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     emit('agentHerd', usd ? `per-run budget cap: $${usd.toFixed(2)}` : 'per-run budget cap cleared');
   }
 
-  return { tick, recover, stopAll, running, setMaxAgents, clearBacklog, restartTask, setModel, setDefinitionOfDone, setRunBudget, sendMessage };
+  // idle: no agent runs and no test check is in flight, so a restart loses nothing
+  const idleNow = () => running.size === 0 && !state.tasks.some((t) => t.verifying);
+  const hold = (on) => { held = on; if (!on) tick(); };
+
+  return { tick, recover, stopAll, running, idleNow, hold, setMaxAgents, clearBacklog, restartTask, setModel, setDefinitionOfDone, setRunBudget, sendMessage };
 }

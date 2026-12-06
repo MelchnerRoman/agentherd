@@ -140,7 +140,7 @@ export function parseLine(line) {
 }
 
 export const isLimitError = (r) =>
-  !!(r.is_error && /usage limit|rate limit|session limit|limit reached|out of usage|quota|resource_exhausted|too many requests|out of credits/i.test(r.result ?? ''));
+  !!(r.is_error && /usage limit|rate limit|session limit|limit reached|out of usage|quota|resource_exhausted|too many requests|out of credits|more credits|insufficient (credits|balance|funds)|payment required/i.test(r.result ?? ''));
 
 const zoneParts = (zone, ms) => {
   const parts = new Intl.DateTimeFormat('en-US', {

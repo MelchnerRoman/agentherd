@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadState, createState, counts } from './store.js';
 import { pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
+import { watchCode } from './selfupdate.js';
 import { readDaemon, ensureDaemon, stopOtherTeams, api, HUB_PORT } from './client.js';
 import { listProjects, registerProject, forgetProject } from './projects.js';
 import { mergeStatus, mergeIntoOwnerBranch } from './git.js';
@@ -93,4 +95,16 @@ export function createHub() {
   return server;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) createHub().listen(HUB_PORT, '127.0.0.1');
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const server = createHub().listen(HUB_PORT, '127.0.0.1');
+  // nothing runs here between requests, so restart on new code as soon as it has settled and loads
+  const checkCode = watchCode({
+    restart: () => {
+      server.close();
+      server.closeAllConnections?.();
+      spawn(process.execPath, process.argv.slice(1), { detached: true, stdio: 'ignore', env: process.env }).unref();
+      process.exit(0);
+    },
+  });
+  setInterval(checkCode, 5000).unref?.();
+}
