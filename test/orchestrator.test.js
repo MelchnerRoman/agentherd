@@ -501,3 +501,32 @@ test('real runner + fake claude: usage-limit error pauses 15 min, stays paused u
     assert.ok(o.running.has('qa'));
   } finally { o.stopAll(); delete process.env.FAKE_MODE; delete process.env.AGENTHERD_CLAUDE; }
 });
+
+test('reset after a run: fresh state, no stale task-1 branch or activity', async () => {
+  const { folder, state, o, last } = setup({ tasks: [{ role: 'frontend' }] });
+  o.tick();
+  await last('frontend').resolve(done());
+  assert.equal(state.tasks[0].status, 'review');
+  const git = (...a) => execFileSync('git', a, { cwd: folder, encoding: 'utf8' }).trim();
+  const staleSha = git('rev-parse', 'task-1');
+  assert.ok(state.activity.length > 0);
+  // reset as documented in the README
+  o.stopAll();
+  fs.rmSync(path.join(folder, '.agentherd'), { recursive: true });
+  git('worktree', 'prune');
+  git('branch', '-D', 'agentherd');
+  gitModule.prepareRepo(folder);
+  const fresh = createState(folder, { goal: 'again', existingCode: false });
+  assert.equal(fresh.tasks.length, 0);
+  assert.equal(fresh.activity.length, 0);
+  assert.equal(git('branch', '--list', 'task-*'), '');
+  addTask(fresh, { title: 'new', description: 'do it', role: 'frontend', createdBy: 'test' });
+  fresh.status = 'running';
+  const o2 = createOrchestrator(fresh, { run: () => ({ promise: new Promise(() => {}), kill() {} }) });
+  o2.tick();
+  assert.equal(fresh.tasks[0].status, 'in_progress');
+  assert.equal(fresh.tasks[0].branch, 'task-1');
+  assert.notEqual(git('rev-parse', 'task-1'), staleSha);
+  assert.equal(git('rev-parse', 'task-1'), git('rev-parse', 'agentherd'));
+  assert.ok(fresh.activity.every((a) => a.text !== 'did it'));
+});
