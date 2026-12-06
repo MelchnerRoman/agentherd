@@ -59,6 +59,9 @@ test('render() switches per-agent model options to Gemini 4 Neon when antigravit
   }) });
   const firstModelSelect = els.agents.children[0].children[3].children[1];
   assert.ok(firstModelSelect.options.some((o) => o.value === 'gemini-4-neon-medium'));
+  // the all-agents Model menu next to Provider offers Gemini 4 Neon and the Claude models served through agy
+  assert.ok(els.gmodel.options.some((o) => o.value === 'gemini-4-neon-high'));
+  assert.ok(els.gmodel.options.some((o) => o.value === 'claude-sonnet-5-5-high'));
 });
 
 test('render() shows goal reached, tokens per agent and the definition of done', () => {

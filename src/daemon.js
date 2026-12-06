@@ -150,7 +150,13 @@ const server = http.createServer(async (req, res) => {
         push();
         return send(res, 200, routed.taskId ? { ok: true, routed: routed.routed, taskId: routed.taskId } : { ok: true });
       }
-      const { action, maxAgents, provider, taskId, definitionOfDone, role, model, runBudgetUsd } = body;
+      const { action, maxAgents, provider, taskId, definitionOfDone, role, model, runBudgetUsd, globalModel } = body;
+      if (globalModel !== undefined) {
+        if (typeof globalModel !== 'string' || !/^[\w.:@/[\]-]{0,100}$/.test(globalModel)) return send(res, 400, { error: 'globalModel must be a model name (or empty for automatic)' });
+        orch.setGlobalModel(globalModel);
+        push();
+        return send(res, 200, { ok: true });
+      }
       if (runBudgetUsd !== undefined) {
         if (runBudgetUsd !== null && (typeof runBudgetUsd !== 'number' || !Number.isFinite(runBudgetUsd) || runBudgetUsd < 0 || runBudgetUsd > 100)) {
           return send(res, 400, { error: 'runBudgetUsd must be a number between 0 and 100 (or null to clear)' });
@@ -198,8 +204,11 @@ const server = http.createServer(async (req, res) => {
       if (action === 'resume') { state.status = 'running'; state.goalReached = false; }
       if (action === 'stop') state.status = 'stopped';
       if (provider !== undefined) {
+        const cliOf = (name) => (providers[name]?.cli === 'agy' ? 'agy' : 'claude');
+        const cliChanged = cliOf(state.provider) !== cliOf(provider);
         state.provider = provider;
         log(state, 'agentHerd', `provider switched to ${providers[provider].label || provider}`);
+        orch.providerChanged(cliChanged);
       }
       saveState(state);
       if (maxAgents !== undefined) orch.setMaxAgents(maxAgents);

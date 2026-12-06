@@ -106,6 +106,7 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
     <button id="clear" title="Remove every task waiting in the backlog">Clear backlog</button>
     <label>Agents at once <select id="max"></select></label>
     <label>Provider <select id="provider" title="Agent provider profile"></select></label>
+    <label>Model <select id="gmodel" title="Model for all agents. A pick on an agent card overrides it. Changing it also resumes a usage-limit pause."></select></label>
   </div>
 </header>
 <p id="banner" class="banner" hidden></p>
@@ -150,8 +151,13 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 const time=t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
 const taskById=id=>S.tasks.find(t=>t.id===id);
 const fmtTokens=n=>n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?Math.round(n/1e3)+'k':String(n||0);
-const CLAUDE_MODELS=[['','Default model'],['haiku','Haiku'],['sonnet','Sonnet'],['opus','Opus'],['fable','Fable']];
-const AGY_MODELS=[['','Default (auto Neon tier)'],['gemini-4-neon-low','Gemini 4 Neon (Low)'],['gemini-4-neon-medium','Gemini 4 Neon (Medium)'],['gemini-4-neon-high','Gemini 4 Neon (High)'],['gemini-4-neon-xhigh','Gemini 4 Neon (XHigh)'],['gemini-4-carbon-low','Gemini 4 Carbon (Low)']];
+const CLAUDE_MODELS=[['','Auto (smart tiering)'],['haiku','Haiku'],['sonnet','Sonnet'],['opus','Opus'],['fable','Fable']];
+const AGY_MODELS=[['','Auto (Neon tiers)'],
+  ['gemini-4-neon-low','Gemini 4 Neon (Low)'],['gemini-4-neon-medium','Gemini 4 Neon (Medium)'],['gemini-4-neon-high','Gemini 4 Neon (High)'],['gemini-4-neon-xhigh','Gemini 4 Neon (XHigh)'],
+  ['gemini-4-carbon-low','Gemini 4 Carbon (Low)'],['gemini-4-carbon-medium','Gemini 4 Carbon (Medium)'],['gemini-4-carbon-high','Gemini 4 Carbon (High)'],
+  ['gemini-4-hydrogen-low','Gemini 4 Hydrogen (Low)'],['gemini-4-hydrogen-medium','Gemini 4 Hydrogen (Medium)'],['gemini-4-hydrogen-high','Gemini 4 Hydrogen (High)'],['gemini-4-hydrogen-xhigh','Gemini 4 Hydrogen (XHigh)'],
+  ['claude-sonnet-5-5-low','Claude Sonnet 5.5 (Low)'],['claude-sonnet-5-5-medium','Claude Sonnet 5.5 (Medium)'],['claude-sonnet-5-5-high','Claude Sonnet 5.5 (High)'],
+  ['claude-opus-5-5-low','Claude Opus 5.5 (Low)'],['claude-opus-5-5-medium','Claude Opus 5.5 (Medium)'],['claude-opus-5-5-high','Claude Opus 5.5 (High)']];
 const agentEls={};
 
 function flash(m){const c=$('conn');c.hidden=false;c.textContent=m;clearTimeout(flashT);flashT=setTimeout(()=>{if(!down)c.hidden=true},8000)}
@@ -258,11 +264,17 @@ function render(){
   if(document.activeElement!==pv)pv.value=s.provider||'antigravity';
   const bn=$('banner');
   bn.hidden=s.status!=='limited'&&!s.goalReached;
-  if(s.status==='limited')bn.textContent='Usage limit reached. The team resumes'+(s.resumeAt?' at '+new Date(s.resumeAt).toLocaleTimeString():' soon')+'.';
+  if(s.status==='limited')bn.textContent='Usage limit reached. The team resumes'+(s.resumeAt?' at '+new Date(s.resumeAt).toLocaleTimeString():' soon')+'. Pick another Model or Provider above to continue now.';
   else if(s.goalReached)bn.textContent='Goal reached: the team paused so it stops using tokens. Send a message or press Resume to keep going.';
 
   const activeProv=plist.find(p=>p.name===s.provider);
   const baseModels=activeProv&&activeProv.cli==='agy'?AGY_MODELS:CLAUDE_MODELS;
+  const gmv=s.globalModel||'';
+  const gm=$('gmodel');
+  const gmOpts=baseModels.some(([v])=>v===gmv)?baseModels:[...baseModels,[gmv,gmv]];
+  const gsig=gmOpts.map(([v,l])=>v+'='+l).join('|');
+  if(gm.dataset.sig!==gsig){gm.dataset.sig=gsig;gm.replaceChildren(...gmOpts.map(([v,l])=>new Option(l,v)))}
+  if(document.activeElement!==gm)gm.value=gmv;
   const ag=$('agents');
   for(const [id,name] of Object.entries(ROLES)){
     let e=agentEls[id];
@@ -280,8 +292,9 @@ function render(){
     e.tok.textContent=fmtTokens((s.usage||{})[id])+' tokens';
     const cur=(s.models||{})[id]||'';
     if(document.activeElement!==e.model){
-      const opts=baseModels.some(([v])=>v===cur)?baseModels:[...baseModels,[cur,cur]];
-      const sig=opts.map(([v])=>v).join('|');
+      const list=[['',gmv?'All agents ('+gmv+')':baseModels[0][1]],...baseModels.slice(1)];
+      const opts=list.some(([v])=>v===cur)?list:[...list,[cur,cur]];
+      const sig=opts.map(([v,l])=>v+'='+l).join('|');
       if(e.model.dataset.sig!==sig){e.model.dataset.sig=sig;e.model.replaceChildren(...opts.map(([v,l])=>new Option(l,v)))}
       e.model.value=cur;
     }
@@ -346,6 +359,7 @@ $('stop').onclick=()=>{if(confirm('Stop the team? Running agents are cancelled.'
 $('clear').onclick=()=>{const n=S?S.counts.backlog:0;if(n&&confirm(`Remove all ${n} backlog tasks? The Lead plans new ones after the next task finishes or when you send a message.`))post('/api/control',{action:'clearBacklog'})};
 $('max').onchange=e=>post('/api/control',{maxAgents:Number(e.target.value)});
 $('provider').onchange=e=>post('/api/control',{provider:e.target.value});
+$('gmodel').onchange=e=>post('/api/control',{globalModel:e.target.value});
 async function send(){
   const text=$('msg').value.trim();if(!text)return;
   const role=$('target').value;

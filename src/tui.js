@@ -19,7 +19,7 @@ export function renderView(state, { width, height, disconnected = false }) {
   const totalCost = Object.values(state.usageDetail ?? {}).reduce((a, d) => a + (d?.costUsd ?? 0), 0);
   const provider = state.provider || state.providerLabel;
   const lines = [
-    `agentHerd · ${path.basename(state.folder)} · ${disconnected ? 'lost connection to the team, reconnecting…' : status} · agents ${working}/${state.maxAgents}${provider ? ` · provider ${provider}` : ''}`,
+    `agentHerd · ${path.basename(state.folder)} · ${disconnected ? 'lost connection to the team, reconnecting…' : status} · agents ${working}/${state.maxAgents}${provider ? ` · provider ${provider}` : ''}${state.globalModel ? ` · model ${state.globalModel}` : ''}`,
     `Backlog ${c.backlog} · In progress ${c.in_progress} · Review ${c.review} · Done ${c.done} · Blocked ${c.blocked}${total ? ` · ${tok(total)} tokens` : ''}${totalCost > 0 ? ` ($${totalCost.toFixed(2)})` : ''}`,
     ...(state.definitionOfDone ? [`Done when: ${state.definitionOfDone}`] : []),
     ...(state.merge?.branch ? [state.merge.ahead
@@ -41,7 +41,7 @@ export function renderView(state, { width, height, disconnected = false }) {
   return lines.map((l) => clip(l, width)).join('\n');
 }
 
-const HELP = 'Type a wish for the Lead, @frontend/@backend/@qa/@researcher <task> for a direct fresh-context task, or: /pause /resume /stop /tasks /task <id> /agents <n> /restart <id> /clear /merge /done <text> /model <role> <name|default> /budget <usd|off> /stats /provider [name] /hub /web /quit /help';
+const HELP = 'Type a wish for the Lead, @frontend/@backend/@qa/@researcher <task> for a direct fresh-context task, or: /pause /resume /stop /tasks /task <id> /agents <n> /restart <id> /clear /merge /done <text> /model <role|all> <name|default> /budget <usd|off> /stats /provider [name] /hub /web /quit /help';
 
 export function statsText(state) {
   const tok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n ?? 0));
@@ -167,8 +167,9 @@ export function startTui(port, folder) {
       }
       case '/model': {
         const [, role, model] = line.split(/\s+/);
-        if (!role || !model) return say(`Usage: /model <${Object.keys(ROLES).join('|')}> <haiku|sonnet|opus|gemini-4-neon-medium|...|default>`);
+        if (!role || !model) return say(`Usage: /model <all|${Object.keys(ROLES).join('|')}> <haiku|sonnet|opus|gemini-4-neon-medium|claude-sonnet-5-5-high|...|default>`);
         const m = model === 'default' ? '' : model;
+        if (role === 'all') return say((await postErr('/api/control', { globalModel: m })) ?? `All agents now use ${m || 'automatic model tiering'}.`);
         return say((await postErr('/api/control', { role, model: m })) ?? `${role} now uses ${m || 'its default model'}.`);
       }
       case '/hub': openUrl('http://localhost:4320'); return say('Opening the home page at http://localhost:4320');

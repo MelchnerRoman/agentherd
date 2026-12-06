@@ -996,3 +996,46 @@ test('reset after a run: fresh state, no stale task-1 branch or activity', async
   assert.equal(git('rev-parse', 'task-1'), git('rev-parse', 'agentherd'));
   assert.ok(fresh.activity.every((a) => a.text !== 'did it'));
 });
+
+test('a model picked for all agents is used by every role; a per-agent pick still wins', () => {
+  const { state, o, last } = setup({ tasks: [{ role: 'frontend' }, { role: 'backend' }], status: 'paused' });
+  o.setGlobalModel('claude-sonnet-5-5-high');
+  o.setModel('backend', 'gemini-4-neon-low');
+  state.status = 'running';
+  o.tick();
+  assert.equal(last('frontend').model, 'claude-sonnet-5-5-high');
+  assert.equal(last('lead').model, 'claude-sonnet-5-5-high');
+  assert.equal(last('backend').model, 'gemini-4-neon-low');
+  o.setGlobalModel('');
+  assert.equal(state.globalModel, undefined);
+});
+
+test('picking another model or provider ends a usage-limit pause at once', async () => {
+  const { state, o, last, count } = setup({ tasks: [{ role: 'qa' }] });
+  o.tick();
+  await last('qa').resolve({ ok: false, limit: true });
+  assert.equal(state.status, 'limited');
+  assert.equal(count('qa'), 1);
+  o.setGlobalModel('claude-sonnet-5-5-medium');
+  assert.equal(state.status, 'running');
+  assert.equal(state.resumeAt, null);
+  assert.equal(count('qa'), 2);
+  assert.equal(last('qa').model, 'claude-sonnet-5-5-medium');
+
+  await last('qa').resolve({ ok: false, limit: true });
+  assert.equal(state.status, 'limited');
+  o.providerChanged(false);
+  assert.equal(state.status, 'running');
+});
+
+test('switching between claude and agy clears model picks that belong to the old CLI', () => {
+  const { state, o } = setup();
+  o.setGlobalModel('sonnet');
+  o.setModel('qa', 'haiku');
+  o.providerChanged(false); // same CLI family: picks stay
+  assert.equal(state.globalModel, 'sonnet');
+  assert.equal(state.models.qa, 'haiku');
+  o.providerChanged(true);
+  assert.equal(state.globalModel, undefined);
+  assert.deepEqual(state.models, {});
+});

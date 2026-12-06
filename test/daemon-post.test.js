@@ -61,7 +61,7 @@ test('POST endpoint validation and acceptance', async () => {
   // missing / invalid fields: control
   for (const b of [{}, { action: 'explode' }, { action: 5 }, { maxAgents: 0 }, { maxAgents: 7 }, { maxAgents: 2.5 }, { maxAgents: '3' }, { maxAgents: null },
     { provider: 5 }, { provider: 'nope' }, { provider: null }, { provider: '' }, { provider: 'needsEnv' },
-    { runBudgetUsd: -1 }, { runBudgetUsd: 101 }, { runBudgetUsd: '0.5' }]) {
+    { runBudgetUsd: -1 }, { runBudgetUsd: 101 }, { runBudgetUsd: '0.5' }, { globalModel: 5 }, { globalModel: 'rm -rf /' }, { globalModel: null }]) {
     assert.equal((await post(port, '/api/control', b)).status, 400, JSON.stringify(b));
   }
   // rejected requests changed nothing
@@ -101,6 +101,10 @@ test('POST endpoint validation and acceptance', async () => {
   st = await state();
   assert.equal(st.status, 'running');
   assert.equal(st.maxAgents, 2);
+  assert.equal((await post(port, '/api/control', { globalModel: 'claude-sonnet-5-5-high' })).status, 200);
+  assert.equal((await state()).globalModel, 'claude-sonnet-5-5-high');
+  assert.equal((await post(port, '/api/control', { globalModel: '' })).status, 200);
+  assert.equal((await state()).globalModel, undefined);
   assert.equal((await post(port, '/api/control', { runBudgetUsd: 0.75 })).status, 200);
   assert.equal((await state()).runBudgetUsd, 0.75);
   assert.equal((await post(port, '/api/control', { runBudgetUsd: null })).status, 200);

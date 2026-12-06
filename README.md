@@ -36,7 +36,7 @@ Type a sentence at the prompt to send a wish to the Lead ("add dark mode"), or p
 | `/clear` | remove every task waiting in the backlog |
 | `/merge yes` | merge the team's work into your checked-out branch |
 | `/done <text>` | set the definition of done (`/done` alone clears it) |
-| `/model <role> <name>` | pick the model for one role, e.g. `/model reviewer haiku`; `default` goes back |
+| `/model <role\|all> <name>` | pick the model for one role (`/model reviewer haiku`) or for every agent at once (`/model all claude-sonnet-5-5-high`); `default` goes back to automatic tiering |
 | `/budget <usd\|off>` | set an optional per-run USD spend cap (`--max-budget-usd`) |
 | `/stats` | show token breakdown, cache hit rate, and cost-saving counters |
 | `/hub` | open the home page with all projects |
@@ -79,7 +79,7 @@ Or press **Merge into main** (your checked-out branch) in the dashboard or on th
 - Weakened-test flag: diffs that remove assertions, or add `skip`/`xfail`/`#[ignore]` to test files, are never merged without a review, and the Reviewer gets them listed.
 - Failure IDs: every failure gets a short ID such as `F-3a9c1e` (numbers and hashes are ignored). A task blocks at once when it hits the same failure twice, or one that another task is already blocked on, and the Lead is told to plan one fix for the whole group.
 - Team rules: the Lead sees recent reviewer rejections and turns repeated mistakes into `.agentherd/rules.md`, which every worker and Reviewer prompt includes. You can edit that file yourself.
-- Pin a specific model on any role whenever you want with `/model <role> <name>`, e.g. `/model reviewer sonnet`.
+- Pin a specific model on any role with `/model <role> <name>`, or on all agents at once with `/model all <name>` (the **Model** menu next to **Provider** in the dashboard). A per-agent pick wins over the all-agents pick. If one provider or model hits its usage limit, pick another model or provider and the team resumes at once instead of waiting for the reset.
 - The dashboard shows tokens (and USD cost when reported) per agent and per task, and the home page per project.
 - When a usage limit is hit, the team pauses, puts the task back, and resumes at the reset time the CLI reports (otherwise after about 15 minutes).
 - If another provider is configured, `/provider <name>` switches to it without restarting the team.

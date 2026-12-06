@@ -196,7 +196,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       // tool-use lines are feed-only: push them, skip the disk write (the next real event saves)
       const h = run({
         role: ROLES[role], prompt, cwd,
-        model: state.models[role],
+        model: state.models[role] || state.globalModel || undefined,
         suggestedModel, effort, needsWeb, noTools, maxToolCalls,
         maxBudgetUsd: state.runBudgetUsd,
         provider: activeProvider(state, providers),
@@ -210,7 +210,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         if (running.get(role) !== entry) return; // stopped by stopAll; recover() already reset the task
         running.delete(role);
         idle(role);
-        const used = res.usedModel || state.models[role] || suggestedModel || ROLES[role].model;
+        const used = res.usedModel || state.models[role] || state.globalModel || suggestedModel || ROLES[role].model;
         if (CHEAP_MODEL.test(String(used))) state.stats.haikuRuns++;
         else if (used) state.stats.sonnetRuns++;
         if (res.loopStopped) state.stats.loopsStopped++;
@@ -639,6 +639,35 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     emit('agentHerd', `${name(role)} model: ${model || 'default'}`);
   }
 
+  // a usage limit belongs to one provider/model: switching either means the owner wants to continue now
+  function clearLimit(why) {
+    if (state.status !== 'limited') return false;
+    state.status = 'running';
+    state.resumeAt = null;
+    emit('agentHerd', `${why}; resuming without waiting for the usage limit reset`);
+    return true;
+  }
+
+  // one model for every agent; a per-agent pick (setModel) still wins over it
+  function setGlobalModel(model) {
+    if (model) state.globalModel = model;
+    else delete state.globalModel;
+    emit('agentHerd', `model for all agents: ${model || 'auto (smart tiering)'}`);
+    clearLimit('model changed');
+    tick();
+  }
+
+  // model names belong to one CLI (claude vs agy); picks from the old one would fail on the new one
+  function providerChanged(cliChanged) {
+    if (cliChanged && (state.globalModel || Object.keys(state.models).length)) {
+      delete state.globalModel;
+      state.models = {};
+      emit('agentHerd', 'model picks cleared: they belonged to the previous provider');
+    }
+    clearLimit('provider changed');
+    tick();
+  }
+
   function setDefinitionOfDone(text) {
     state.definitionOfDone = text;
     state.leadIdle = false; // the Lead should re-check the work against it
@@ -657,5 +686,5 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
   const idleNow = () => running.size === 0 && !state.tasks.some((t) => t.verifying);
   const hold = (on) => { held = on; if (!on) tick(); };
 
-  return { tick, recover, stopAll, running, idleNow, hold, setMaxAgents, clearBacklog, restartTask, setModel, setDefinitionOfDone, setRunBudget, sendMessage };
+  return { tick, recover, stopAll, running, idleNow, hold, setMaxAgents, clearBacklog, restartTask, setModel, setGlobalModel, providerChanged, setDefinitionOfDone, setRunBudget, sendMessage };
 }
