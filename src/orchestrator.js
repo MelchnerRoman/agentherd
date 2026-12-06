@@ -5,6 +5,7 @@ import { ROLES } from './roles.js';
 import { runAgent } from './runner.js';
 import { activeProvider, loadProviders } from './providers.js';
 import { addTask, saveState, log } from './store.js';
+import { failFirst, fingerprint, restoreWorktree, weakenedTests } from './verify.js';
 
 const WORKERS = Object.values(ROLES).filter((r) => r.kind === 'worker').map((r) => r.id);
 const WORKER_SET = new Set(WORKERS);
@@ -20,6 +21,10 @@ const DONE_PROMPT_CAP = 15;
 const NOTE_PROMPT_CAP = 2;
 const DOCS_OR_TESTS = /(^|\/)(docs?|tests?|__tests__|spec)\/|\.(md|mdx|rst)$|[._-](test|spec)\.[^/]+$/i;
 const DIRECT_MENTION = /^@(frontend|backend|qa|researcher|lead)\b[:,\s-]*(.*)$/is;
+// fast/cheap tiers; `-mini` not `mini`, which would match every gemini-* model
+export const CHEAP_MODEL = /haiku|-mini\b|\bair\b|fast|flash|k2\.6|kimi-for-coding|-low\b/i;
+const REJECTIONS_KEPT = 20;
+const TESTED_ROLES = new Set(['frontend', 'backend']);
 const HEAVY_TASK_RE = /\b(refactor|rewrite|redesign|migrate|architect|overhaul|implement full|from scratch)\b/i;
 
 const fmtTask = (t) => `Task T${t.id}: ${t.title}\n${t.description}`;
@@ -67,13 +72,14 @@ const DEFAULT_STATS = () => ({
   haikuRuns: 0, sonnetRuns: 0, conflictPreempts: 0, loopsStopped: 0,
 });
 
-export function createOrchestrator(state, { run = runAgent, onChange = () => {}, now = Date.now, git = gitModule, providers = loadProviders(state.folder) } = {}) {
+export function createOrchestrator(state, { run = runAgent, onChange = () => {}, now = Date.now, git = gitModule, providers = loadProviders(state.folder), verify = failFirst } = {}) {
   state.leadIdle ??= false;
   state.provider ??= 'antigravity';
   state.proposals ??= [];
   state.usage ??= {};
   state.usageDetail ??= {};
   state.models ??= {};
+  state.rejections ??= [];
   state.stats = { ...DEFAULT_STATS(), ...(state.stats ?? {}) };
   const running = new Map();
 
@@ -95,13 +101,33 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     task.status = blocked ? 'blocked' : otherwise;
     if (blocked) state.leadIdle = false;
   };
+  // The same failure twice, or one another task is already blocked on, will not go away by retrying:
+  // block now and let the Lead plan one fix for the whole group.
+  const repeatFailure = (task, msg) => {
+    const fp = fingerprint(msg);
+    task.failures ??= {};
+    task.failures[fp] = (task.failures[fp] ?? 0) + 1;
+    task.lastFailure = fp;
+    return task.failures[fp] >= 2 || state.tasks.some((t) => t !== task && t.status === 'blocked' && t.lastFailure === fp);
+  };
   // a crashed run, or a git error around it: counts against the task's attempts
   const failTask = (role, task, msg, otherwise) => {
     task.reviewing = false;
     task.attempts++;
     task.notes.push(msg ?? 'run failed');
-    settle(task, task.attempts >= 2, otherwise);
-    emit(name(role), `T${task.id} failed (${task.status}): ${task.notes.at(-1)}`);
+    const again = repeatFailure(task, task.notes.at(-1));
+    settle(task, task.attempts >= 2 || again, otherwise);
+    emit(name(role), `T${task.id} failed (${task.status}, ${task.lastFailure}): ${task.notes.at(-1)}`);
+  };
+  // the per-project rules file: the Lead distills repeat rejections into it; the owner may edit it
+  const rulesFile = () => path.join(state.folder, '.agentherd', 'rules.md');
+  const readRules = () => { try { return fs.readFileSync(rulesFile(), 'utf8').trim(); } catch { return ''; } };
+  const writeRules = (rules) => {
+    const text = rules.map((r) => String(r).trim()).filter(Boolean).slice(0, 12).map((r) => `- ${r.replace(/^- /, '')}`).join('\n');
+    if (text === readRules()) return;
+    fs.mkdirSync(path.dirname(rulesFile()), { recursive: true });
+    fs.writeFileSync(rulesFile(), text + '\n');
+    emit(name('lead'), `updated team rules (.agentherd/rules.md):\n${text}`);
   };
   const failLead = (msg) => {
     state.leadIdle = true; // don't respawn a failing Lead in a tight loop
@@ -157,7 +183,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         running.delete(role);
         idle(role);
         const used = res.usedModel || state.models[role] || suggestedModel || ROLES[role].model;
-        if (/haiku|mini|air|fast|flash|k2\.6|kimi-for-coding|-low\b/i.test(String(used))) state.stats.haikuRuns++;
+        if (CHEAP_MODEL.test(String(used))) state.stats.haikuRuns++;
         else if (used) state.stats.sonnetRuns++;
         if (res.loopStopped) state.stats.loopsStopped++;
         if (res.usage) {
@@ -203,6 +229,12 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       settle(task, task.reviewRounds >= 3, 'backlog');
       emit(name('reviewer'), `${text} (${task.status}): ${note}`);
     };
+    const rejectWork = (note, text) => {
+      state.rejections.push({ taskId: task.id, title: task.title, note, fresh: true });
+      state.rejections.splice(0, state.rejections.length - REJECTIONS_KEPT);
+      if (repeatFailure(task, note)) task.reviewRounds = Math.max(task.reviewRounds, 2); // reject() makes it 3 → blocked
+      reject(note, text);
+    };
     start('reviewer', task, `reviewing T${task.id}: ${task.title}`, () => {
       const cwd = git.taskWorktree(state.folder, task.id);
       let diff = git.diffVsIntegration(cwd);
@@ -219,16 +251,21 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       const { suggestedModel, effort, noTools, maxToolCalls } = reviewerRouting(totalLines, truncated, task);
       if (noTools) state.stats.zeroToolReviews++;
       task.reviewing = true;
+      const checks = [];
+      if (task.testCheck) checks.push(`Test check: ${task.testCheck}`);
+      if (task.weakened?.length) checks.push(`Weakened tests detected (reject unless the task asks for this):\n${list(task.weakened)}`);
+      const rules = readRules();
+      if (rules) checks.push(`Team rules (reject violations):\n${rules}`);
       return {
         cwd, suggestedModel, effort, noTools, maxToolCalls,
-        prompt: `Review this change.\n\n${fmtTask(task)}\n\nDiff against agentherd:\n${diff || '(empty diff)'}`,
+        prompt: `Review this change.\n\n${fmtTask(task)}\n\n${checks.map((c) => c + '\n\n').join('')}Diff against agentherd:\n${diff || '(empty diff)'}`,
       };
     }, (res) => {
       if (!res.ok) return failTask('reviewer', task, res.error, 'review');
       task.reviewing = false;
       const { approved, notes, newTasks } = res.output;
       propose(newTasks, 'reviewer');
-      if (!approved) return reject(notes, `rejected T${task.id}`);
+      if (!approved) return rejectWork(notes, `rejected T${task.id}`);
       merge(task, 'reviewer', 'approved and merged', reject);
     }, (msg) => failTask('reviewer', task, msg, 'review'));
   }
@@ -263,7 +300,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
   };
 
   function startWorker(role) {
-    const task = state.tasks.find((t) => t.status === 'backlog' && t.role === role);
+    const task = state.tasks.find((t) => t.status === 'backlog' && t.role === role && !t.verifying);
     if (!task) return;
     let cwd;
     start(role, task, `working on T${task.id}: ${task.title}`, () => {
@@ -280,6 +317,8 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         parts.push(`Goal: ${state.goal}`);
       }
       parts.push(fmtTask(task));
+      const rules = readRules();
+      if (rules) parts.push(`Team rules (follow these):\n${rules}`);
       if (task.files?.length) {
         parts.push(`Focus files (start here; avoid scanning unrelated files):\n${list(task.files)}`);
       }
@@ -321,17 +360,42 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         settle(task, task.reviewRounds >= 3, 'backlog');
         emit(name(role), `${text} (${task.status}): ${note}`);
       };
-      if (trivial(cwd)) {
-        state.stats.trivialMerges++;
-        return merge(task, role, 'finished and merged (small or docs/tests-only change, no review needed)', onWorkerConflict);
+      try { task.weakened = weakenedTests(git.diffVsIntegration(cwd)); } catch { task.weakened = []; } // advisory only
+      const finish = () => {
+        if (!task.weakened.length && trivial(cwd)) {
+          state.stats.trivialMerges++;
+          return merge(task, role, 'finished and merged (small or docs/tests-only change, no review needed)', onWorkerConflict);
+        }
+        // Catch merge conflicts before spending Reviewer tokens.
+        if (git.hasMergeConflict?.(state.folder, task.id)) {
+          state.stats.conflictPreempts++;
+          return parkConflict(task, onWorkerConflict);
+        }
+        task.status = 'review';
+        emit(name(role), `finished T${task.id}, ready for review`);
+      };
+      // Fail-first: code changes by frontend/backend need a test that fails without them.
+      const codeChanged = git.changeStats(cwd).some((f) => !DOCS_OR_TESTS.test(f.file));
+      if (!TESTED_ROLES.has(role) || !codeChanged) return finish();
+      const cmd = String(res.output.testCommand ?? '').trim();
+      if (/^none\b/i.test(cmd)) {
+        task.testCheck = `no test added (worker says: ${cmd.replace(/^none\s*:?\s*/i, '') || 'no reason given'}); judge whether one was needed`;
+        return finish();
       }
-      // Catch merge conflicts before spending Reviewer tokens.
-      if (git.hasMergeConflict?.(state.folder, task.id)) {
-        state.stats.conflictPreempts++;
-        return parkConflict(task, onWorkerConflict);
-      }
-      task.status = 'review';
-      emit(name(role), `finished T${task.id}, ready for review`);
+      if (!cmd) return failTask(role, task, 'no testCommand: add a test that fails without your change and return its command in testCommand, or "none: <reason>" if no test is possible', 'backlog');
+      task.verifying = true;
+      emit('agentHerd', `T${task.id}: running \`${cmd}\` with and without the change`);
+      verify(cwd, cmd)
+        .then((r) => r, (e) => ({ ok: false, note: `test check error: ${e.message}` }))
+        .then((r) => {
+          task.verifying = false;
+          if (task.status !== 'in_progress') return; // restarted or stopped meanwhile
+          if (!r.ok) return failTask(role, task, r.note, 'backlog');
+          task.testCheck = `\`${cmd}\` passes with the change and fails without it`;
+          finish();
+        })
+        .catch((e) => failTask(role, task, `orchestrator error: ${e.message}`, 'backlog'))
+        .finally(() => { saveState(state); onChange(); tick(); });
     }, (msg) => failTask(role, task, msg, 'backlog'));
   }
 
@@ -381,14 +445,22 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
         sections.push(`Follow-ups proposed by the team (keep only what matters):\n${list(proposals.map((p) => `[${p.role}] ${p.title}: ${p.description} (from ${p.by})`))}`);
       }
       if (blocked.length) {
-        sections.push(`Blocked tasks (drop or replace via dropTaskIds/newTasks):\n${list(blocked.map((t) => `T${t.id} [${t.role}] ${t.title} (notes: ${t.notes.slice(-NOTE_PROMPT_CAP).join(' | ')})`))}`);
+        const fps = blocked.map((t) => t.lastFailure).filter(Boolean);
+        const grouped = fps.some((fp, i) => fps.indexOf(fp) !== i)
+          ? '\nTasks with the same failure id [F-…] share one cause: plan one fix for the group, not one per task.' : '';
+        sections.push(`Blocked tasks (drop or replace via dropTaskIds/newTasks):${grouped}\n${list(blocked.map((t) => `T${t.id} [${t.role}] ${t.title}${t.lastFailure ? ` [${t.lastFailure}]` : ''} (notes: ${t.notes.slice(-NOTE_PROMPT_CAP).join(' | ')})`))}`);
+      }
+      if (state.rejections.some((r) => r.fresh)) {
+        sections.push(`Recent reviewer rejections (look for repeats):\n${list(state.rejections.map((r) => `T${r.taskId} ${r.title}: ${r.note.slice(0, 300)}`))}\n\nCurrent team rules:\n${readRules() || '(none)'}`);
       }
       sections.push(`Up to ${state.maxAgents} agents work at once (one per role). Plan QA tasks only for features that are already done.`);
       return { cwd, prompt: sections.join('\n\n'), effort: leadEffort, maxToolCalls: 20 };
     }, (res) => {
       if (!res.ok) return failLead(res.error);
-      const { summary, newTasks, dropTaskIds = [], goalReached = false } = res.output;
+      const { summary, newTasks, dropTaskIds = [], goalReached = false, rules } = res.output;
       for (const m of unread) m.read = true;
+      for (const r of state.rejections) r.fresh = false;
+      if (Array.isArray(rules) && rules.length) writeRules(rules);
       state.proposals.splice(0, proposals.length);
       const drop = state.tasks.filter((t) => ['backlog', 'blocked'].includes(t.status) && dropTaskIds.includes(t.id));
       for (const t of drop) try { git.removeTaskWorktree(state.folder, t.id, { keepBranchAs: `task-${t.id}` }); } catch {}
@@ -452,6 +524,10 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     for (const t of state.tasks) {
       if (t.status === 'in_progress') t.status = 'backlog';
       t.reviewing = false;
+      if (t.verifying) {
+        try { restoreWorktree(git.taskWorktree(state.folder, t.id)); } catch {}
+        t.verifying = false;
+      }
     }
     for (const role of Object.keys(state.agents)) state.agents[role] = { status: 'idle', taskId: null };
     emit('agentHerd', 'recovered state');

@@ -7,15 +7,15 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as gitModule from '../src/git.js';
 import { createState, addTask } from '../src/store.js';
-import { createOrchestrator } from '../src/orchestrator.js';
+import { createOrchestrator, CHEAP_MODEL } from '../src/orchestrator.js';
 
 const flush = () => new Promise((r) => setImmediate(r));
-const done = (extra = {}) => ({ ok: true, output: { status: 'done', summary: 'did it', newTasks: [], ...extra } });
+const done = (extra = {}) => ({ ok: true, output: { status: 'done', summary: 'did it', newTasks: [], testCommand: 'none: fixture', ...extra } });
 const failed = { ok: true, output: { status: 'failed', summary: 'nope', newTasks: [] } };
 const review = (approved, notes = 'fix it') => ({ ok: true, output: { approved, notes, newTasks: [] } });
 const plan = (newTasks = [], dropTaskIds = []) => ({ ok: true, output: { summary: 'plan', newTasks, dropTaskIds } });
 
-function setup({ tasks = [], maxAgents = 6, status = 'running', git, providers } = {}) {
+function setup({ tasks = [], maxAgents = 6, status = 'running', git, providers, verify } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-orch-'));
   gitModule.prepareRepo(folder);
   const state = createState(folder, { goal: 'build a todo app', existingCode: false });
@@ -43,7 +43,7 @@ function setup({ tasks = [], maxAgents = 6, status = 'running', git, providers }
   };
   const clock = { t: 1_000_000 };
   let changes = 0;
-  const o = createOrchestrator(state, { run, now: () => clock.t, onChange: () => changes++, git, ...(providers ? { providers } : {}) });
+  const o = createOrchestrator(state, { run, now: () => clock.t, onChange: () => changes++, git, ...(providers ? { providers } : {}), ...(verify ? { verify } : {}) });
   const last = (role) => calls.filter((c) => c.role === role).at(-1);
   const count = (role) => calls.filter((c) => c.role === role).length;
   return { folder, state, o, calls, clock, last, count, changes: () => changes };
@@ -93,17 +93,18 @@ test('done → review → approved → done with commit', async () => {
 test('review rejected 3 times → blocked', async () => {
   const { state, o, last } = setup({ tasks: [{ role: 'frontend' }] });
   o.tick();
-  for (let i = 1; i <= 3; i++) {
+  const notes = ['missing null check', 'wrong status code', 'no error message'];
+  for (let i = 0; i < 3; i++) {
     const w = last('frontend');
     assert.equal(state.tasks[0].status, 'in_progress');
-    if (i > 1) assert.match(w.prompt, new RegExp(`round ${i - 1}`));
+    if (i > 0) assert.match(w.prompt, new RegExp(notes[i - 1]));
     await w.resolve(done());
-    await last('reviewer').resolve(review(false, `round ${i}`));
+    await last('reviewer').resolve(review(false, notes[i]));
   }
   const t = state.tasks[0];
   assert.equal(t.status, 'blocked');
   assert.equal(t.reviewRounds, 3);
-  assert.deepEqual(t.notes, ['round 1', 'round 2', 'round 3']);
+  assert.deepEqual(t.notes, notes);
 });
 
 const conflictGit = () => {
@@ -783,4 +784,103 @@ test('lead prompt caps done history, omits empty sections, and passes runBudgetU
   assert.doesNotMatch(p, /Follow-ups proposed/);
   assert.equal(last('lead').effort, 'low');
   assert.equal(last('lead').maxBudgetUsd, 0.4);
+});
+
+test('fail-first: code change without testCommand goes back with a note', async () => {
+  const { state, o, last } = setup({ tasks: [{ role: 'backend' }] });
+  o.tick();
+  await last('backend').resolve(done({ testCommand: undefined }));
+  const t = state.tasks[0];
+  assert.equal(t.attempts, 1);
+  assert.match(t.notes[0], /no testCommand/);
+  assert.match(last('backend').prompt, /no testCommand/);
+});
+
+test('fail-first: a passing check sends the task to review with the result; a failing one retries', async () => {
+  const seen = [];
+  let result = { ok: true };
+  const verify = async (cwd, cmd) => { seen.push(cmd); return result; };
+  const { state, o, last } = setup({ tasks: [{ role: 'backend' }], verify });
+  o.tick();
+  await last('backend').resolve(done({ testCommand: 'node --test test/x.test.js' }));
+  await flush();
+  assert.deepEqual(seen, ['node --test test/x.test.js']);
+  assert.equal(state.tasks[0].status, 'review');
+  assert.match(last('reviewer').prompt, /fails without it/);
+
+  const { state: s2, o: o2, last: last2 } = setup({ tasks: [{ role: 'frontend' }], verify });
+  result = { ok: false, note: 'test check: also passes without your change' };
+  o2.tick();
+  await last2('frontend').resolve(done({ testCommand: 'npm test' }));
+  await flush();
+  assert.equal(s2.tasks[0].attempts, 1);
+  assert.match(s2.tasks[0].notes[0], /also passes/);
+  assert.equal(s2.tasks[0].verifying, false);
+});
+
+test('fail-first: qa and docs/tests-only changes skip the check; an exemption reaches the reviewer', async () => {
+  const verify = () => { throw new Error('should not run'); };
+  const { state, o, last } = setup({ tasks: [{ role: 'qa' }, { role: 'backend' }], verify });
+  o.tick();
+  await last('qa').resolve(done({ testCommand: undefined }));
+  assert.equal(state.tasks[0].status, 'review');
+  await last('backend').resolve(done({ testCommand: 'none: CSS only' }));
+  assert.equal(state.tasks[1].status, 'review');
+  assert.match(state.tasks[1].testCheck, /CSS only/);
+});
+
+test('weakened tests: a tests-only change that drops assertions is reviewed, not auto-merged', async () => {
+  const { state, o, last } = setup({ tasks: [{ role: 'qa' }] });
+  const main = gitModule.mainWorktreePath(state.folder);
+  fs.mkdirSync(path.join(main, 'test'));
+  fs.writeFileSync(path.join(main, 'test', 'a.test.js'), 'assert.equal(a, 1);\nassert.equal(b, 2);\n');
+  gitModule.commitAll(main, 'tests');
+  o.tick();
+  await last('qa').resolve(done(), { change: ['test/a.test.js', 'assert.equal(a, 1);\n'] });
+  assert.equal(state.tasks[0].status, 'review');
+  assert.match(last('reviewer').prompt, /Weakened tests detected[\s\S]*1 fewer assertion/);
+});
+
+test('failure ids: a failure another task is blocked on blocks at once; the Lead sees the shared id', async () => {
+  const { state, o, last, count } = setup({ tasks: [{ role: 'frontend' }, { role: 'backend' }] });
+  o.tick();
+  await last('frontend').resolve({ ok: false, error: 'stopped: exceeded tool call cap (40)' });
+  await last('frontend').resolve({ ok: false, error: 'stopped: exceeded tool call cap (65)' });
+  assert.equal(state.tasks[0].status, 'blocked');
+  const fp = state.tasks[0].lastFailure;
+  // T2 hits the cause T1 is already blocked on: blocked after its first failure, not retried
+  await last('backend').resolve({ ok: false, error: 'stopped: exceeded tool call cap (20)' });
+  assert.equal(state.tasks[1].status, 'blocked');
+  assert.equal(state.tasks[1].attempts, 1);
+  assert.equal(state.tasks[1].lastFailure, fp);
+  assert.equal(count('backend'), 1);
+  await last('lead').resolve(plan()); // the Lead that started before anything was blocked
+  state.leadIdle = false;
+  o.tick();
+  const p = last('lead').prompt;
+  assert.match(p, new RegExp(`T1 .*\\[${fp}\\]`));
+  assert.match(p, /share one cause/);
+});
+
+test('rules: rejections reach the Lead, its rules land in .agentherd/rules.md and in worker/reviewer prompts', async () => {
+  const { state, o, last } = setup({ tasks: [{ role: 'frontend' }, { role: 'backend' }] });
+  o.tick();
+  await last('lead').resolve(plan());
+  await last('frontend').resolve(done());
+  await last('reviewer').resolve(review(false, 'uses var instead of const'));
+  state.leadIdle = false;
+  o.tick();
+  assert.match(last('lead').prompt, /Recent reviewer rejections[\s\S]*uses var instead of const/);
+  await last('lead').resolve({ ok: true, output: { summary: 'ok', newTasks: [], dropTaskIds: [], goalReached: false, rules: ['Use const, never var'] } });
+  assert.equal(fs.readFileSync(path.join(state.folder, '.agentherd', 'rules.md'), 'utf8'), '- Use const, never var\n');
+  assert.ok(state.rejections.every((r) => !r.fresh));
+  await last('backend').resolve(done());
+  assert.match(last('reviewer').prompt, /Team rules \(reject violations\):\n- Use const, never var/);
+  await last('frontend').resolve(failed);
+  assert.match(last('frontend').prompt, /Team rules \(follow these\):\n- Use const, never var/);
+});
+
+test('cheap-model counter: gemini tiers by suffix, not by the "mini" in gemini', () => {
+  for (const m of ['haiku', 'gemini-4-neon-low', 'gpt-4o-mini', 'gemini-2.5-flash']) assert.ok(CHEAP_MODEL.test(m), m);
+  for (const m of ['sonnet', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'opus']) assert.ok(!CHEAP_MODEL.test(m), m);
 });
