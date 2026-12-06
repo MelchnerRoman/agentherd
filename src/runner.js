@@ -133,7 +133,10 @@ export function parseLine(line) {
     const su = m.step_update;
     const ti = su.tool_info ?? {};
     const p = ti.parameters ?? {};
-    const arg = p.Path ?? p.TargetFile ?? p.AbsolutePath ?? p.file_path ?? p.CommandLine ?? p.command ?? p.Query ?? p.pattern ?? '';
+    // unknown parameter names fall back to the raw parameters: different calls must not look identical
+    // to the loop guard (search_web's terms were dropped, so 5 different searches read as a loop)
+    const arg = p.Path ?? p.TargetFile ?? p.AbsolutePath ?? p.file_path ?? p.CommandLine ?? p.command ?? p.Query ?? p.query
+      ?? p.Url ?? p.url ?? p.pattern ?? (Object.keys(p).length ? JSON.stringify(p) : '');
     return { activity: `${su.tool_name || ti.name || 'tool'} ${arg}`.trim().slice(0, 120) };
   }
   return {};

@@ -228,3 +228,12 @@ test('isLimitError: running out of provider credits pauses instead of failing', 
   assert.ok(isLimitError({ is_error: true, result: 'Insufficient balance' }));
   assert.ok(!isLimitError({ is_error: true, result: 'exit code 1' }));
 });
+
+test('parseLine (agy): different calls of a tool with unlisted parameters stay distinct for the loop guard', () => {
+  const line = (params) => JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool', state: 'DONE', tool_name: 'search_web', tool_info: { parameters: params } } });
+  assert.equal(parseLine(line({ query: 'nngroup heuristics' })).activity, 'search_web nngroup heuristics');
+  const a = parseLine(line({ SearchTerm: 'a' })).activity;
+  const b = parseLine(line({ SearchTerm: 'b' })).activity;
+  assert.notEqual(a, b);
+  assert.equal(parseLine(line({})).activity, 'search_web');
+});
