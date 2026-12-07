@@ -121,6 +121,14 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(fs.readFileSync(new URL('../web/index.html', import.meta.url)));
     }
+    // task screenshots; the strict pattern keeps the path inside .agentherd/shots
+    const shot = req.method === 'GET' && pathname.match(/^\/shots\/(T\d+)\/([\w.-]+\.png)$/i);
+    if (shot) {
+      const file = path.join(folder, '.agentherd', 'shots', shot[1], shot[2]);
+      if (!fs.existsSync(file)) return send(res, 404, { error: 'not found' });
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
+      return fs.createReadStream(file).pipe(res);
+    }
     if (req.method === 'GET' && pathname === '/api/state') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(payload());

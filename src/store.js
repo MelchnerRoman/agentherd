@@ -11,6 +11,8 @@ export function loadState(folder) {
     const state = JSON.parse(fs.readFileSync(statePath(folder), 'utf8'));
     // a moved project: the stored path is stale, and saving there would recreate the old folder
     state.folder = path.resolve(folder);
+    // ponytail: states from before dodChanged existed; the activity log keeps 200 lines, so very old DoD edits are missed
+    state.dodChanged ??= !!state.definitionOfDone && (state.activity ?? []).some((a) => a.text?.startsWith('definition of done: '));
     return state;
   } catch (e) {
     if (e.code === 'ENOENT') return null;
@@ -27,7 +29,7 @@ export function saveState(state) {
 
 export function createState(folder, { goal, existingCode, definitionOfDone = '' }) {
   const state = {
-    folder, goal, definitionOfDone, existingCode, provider: 'antigravity',
+    folder, goal, definitionOfDone, dodChanged: false, existingCode, provider: 'antigravity',
     status: 'running', resumeAt: null, maxAgents: 6, nextId: 1,
     tasks: [], messages: [], activity: [],
     agents: Object.fromEntries(ROLES.map((r) => [r, { status: 'idle', taskId: null }])),

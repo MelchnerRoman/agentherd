@@ -105,3 +105,16 @@ test('loadState: a moved project saves where it is now, not at the stored old pa
   assert.equal(fs.existsSync(old), false);
   assert.ok(s);
 });
+
+test('loadState marks a DoD edited after start from the activity log', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-dod-'));
+  const s = createState(folder, { goal: 'g', existingCode: false, definitionOfDone: 'new target' });
+  s.activity.push({ t: 1, agent: 'agentHerd', text: 'definition of done: new target' });
+  delete s.dodChanged; // a state saved before the flag existed
+  saveState(s);
+  assert.equal(loadState(folder).dodChanged, true);
+  const fresh = createState(fs.mkdtempSync(path.join(os.tmpdir(), 'ah-dod-')), { goal: 'g', existingCode: false, definitionOfDone: 'given at start' });
+  delete fresh.dodChanged;
+  saveState(fresh);
+  assert.equal(loadState(fresh.folder).dodChanged, false);
+});

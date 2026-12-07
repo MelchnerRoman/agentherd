@@ -29,7 +29,8 @@ function addWorktree(folder, dir, branch, from) {
   else run(folder, 'worktree', 'add', '-b', branch, dir, from);
 }
 
-const EXCLUDE_DEFAULTS = ['.agentherd/', 'node_modules/', '.venv/', 'venv/', '__pycache__/', 'target/', '.DS_Store'];
+export const SHOTS_DIR = '.agentherd-shots';
+const EXCLUDE_DEFAULTS = ['.agentherd/', `${SHOTS_DIR}/`, 'node_modules/', '.venv/', 'venv/', '__pycache__/', 'target/', '.DS_Store'];
 
 export function prepareRepo(folder) {
   const initMarker = path.join(folder, '.agentherd', '.init-pending');
@@ -70,6 +71,19 @@ export function taskWorktree(folder, taskId) {
   const dir = path.join(wtRoot(folder), `T${taskId}`);
   addWorktree(folder, dir, `task-${taskId}`, 'agentherd');
   return dir;
+}
+
+// Screenshots a worker saved in its worktree, kept under .agentherd/shots/T<id>/ for the dashboard (the worktree goes away after merge).
+export function collectShots(folder, taskId, dir) {
+  const src = path.join(dir, SHOTS_DIR);
+  if (!fs.existsSync(src)) return [];
+  const pngs = fs.readdirSync(src).filter((f) => /^[\w.-]+\.png$/i.test(f)).sort();
+  if (!pngs.length) return [];
+  const dest = path.join(folder, '.agentherd', 'shots', `T${taskId}`);
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(dest, { recursive: true });
+  for (const f of pngs) fs.copyFileSync(path.join(src, f), path.join(dest, f));
+  return pngs;
 }
 
 export function commitAll(dir, message) {

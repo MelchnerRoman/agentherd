@@ -34,6 +34,8 @@ const shortTitle = (text) => {
   return first.length > 72 ? first.slice(0, 69).trimEnd() + '…' : first;
 };
 
+const MAX_REVIEW_SHOTS = 4; // each image costs ~1-2k reviewer tokens
+
 export function extractMentionedFiles(rootDir, text) {
   const found = [];
   const seen = new Set();
@@ -276,11 +278,15 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       try {
         totalLines = git.changeStats(cwd).reduce((n, f) => n + (Number.isFinite(f.lines) ? f.lines : LARGE_REVIEW_LINES + 1), 0);
       } catch {}
-      const { suggestedModel, effort, noTools, maxToolCalls } = reviewerRouting(totalLines, truncated, task);
+      const routing = reviewerRouting(totalLines, truncated, task);
+      const shots = (task.shots ?? []).slice(0, MAX_REVIEW_SHOTS);
+      if (shots.length && routing.noTools) Object.assign(routing, { noTools: false, maxToolCalls: shots.length + 2 }); // it has to Read the images
+      const { suggestedModel, effort, noTools, maxToolCalls } = routing;
       if (noTools) state.stats.zeroToolReviews++;
       task.reviewing = true;
       const checks = [];
       if (task.testCheck) checks.push(`Test check: ${task.testCheck}`);
+      if (shots.length) checks.push(`Screenshots of the result (Read each PNG; reject visible breakage: blank page, overlap, cut-off or unreadable text, broken layout on mobile):\n${list(shots.map((f) => `${git.SHOTS_DIR ?? '.agentherd-shots'}/${f}`))}`);
       if (task.weakened?.length) checks.push(`Weakened tests detected (reject unless the task asks for this):\n${list(task.weakened)}`);
       const rules = readRules();
       if (rules) checks.push(`Team rules (reject violations):\n${rules}`);
@@ -368,7 +374,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       } else if (task.context) {
         parts.push(`Context: ${task.context}`);
       } else {
-        parts.push(`Goal: ${state.goal}`);
+        parts.push(state.dodChanged ? `Project background: ${state.goal}` : `Goal: ${state.goal}`);
       }
       parts.push(fmtTask(task));
       const rules = readRules();
@@ -400,6 +406,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       propose(res.output.newTasks, role);
       if (res.output.status !== 'done') return failTask(role, task, res.output.summary, 'backlog');
       git.commitAll(cwd, `T${task.id}: ${task.title}`);
+      try { task.shots = git.collectShots?.(state.folder, task.id, cwd) ?? []; } catch { task.shots = []; }
       if (task.sync) return finishSync(role, task, cwd, res.output.testCommand);
       if (git.commitsAhead(cwd) === 0) {
         task.status = 'done';
@@ -417,7 +424,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       };
       try { task.weakened = weakenedTests(git.diffVsIntegration(cwd)); } catch { task.weakened = []; } // advisory only
       const finish = () => {
-        if (!task.weakened.length && trivial(cwd)) {
+        if (!task.weakened.length && !task.shots?.length && trivial(cwd)) {
           state.stats.trivialMerges++;
           return merge(task, role, 'finished and merged (small or docs/tests-only change, no review needed)', onWorkerConflict);
         }
@@ -483,7 +490,8 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
           `${freshRequest ? 'New product owner request (treat as a fresh focused task; give new tasks their own minimal context and files):' : 'New messages from the product owner (prioritize these):'}\n${list(unread.map((m) => m.text))}`,
         );
       }
-      sections.push(`Goal: ${state.goal}`);
+      // once the owner rewrote the DoD, the first goal is history: context, not the target
+      sections.push(state.dodChanged ? `Original goal (background only; the current target is the definition of done): ${state.goal}` : `Goal: ${state.goal}`);
       sections.push(`Definition of done: ${state.definitionOfDone || '(none given; judge by the goal)'}`);
       try {
         const snap = git.repoSnapshot?.(cwd);
@@ -670,6 +678,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
 
   function setDefinitionOfDone(text) {
     state.definitionOfDone = text;
+    state.dodChanged = !!text;
     state.leadIdle = false; // the Lead should re-check the work against it
     if (state.goalReached) { state.goalReached = false; if (state.status === 'paused') state.status = 'running'; }
     emit('agentHerd', text ? `definition of done: ${text}` : 'definition of done cleared');

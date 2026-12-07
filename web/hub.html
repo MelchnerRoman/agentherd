@@ -34,6 +34,8 @@ h2{margin:0 0 10px;font:600 13px/1 var(--sans);text-transform:uppercase;letter-s
 .folder{color:var(--mute);font:12px var(--mono);word-break:break-all}
 .goal{margin:0}
 .dod{margin:0;color:var(--mute);font-size:13px}
+.focus{margin:0;white-space:pre-line;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.origin{margin:0;color:var(--mute);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nums{color:var(--mute);font-size:13px}
 .mg{font-size:13px;color:var(--warn);font-weight:600}
 .mg.ok{color:var(--work);font-weight:400}
@@ -108,8 +110,14 @@ function card(p){
   top.append(el('span','pill '+pillCls,p.status==='new'?'not started':p.status));
   c.append(top,el('div','folder',p.folder));
   if(!p.exists){c.append(el('p','dod','This folder no longer exists.'))}
-  if(p.goal)c.append(el('p','goal',p.goal));
-  if(p.definitionOfDone)c.append(el('p','dod','Done when: '+p.definitionOfDone));
+  if(p.dodChanged){
+    // the DoD was rewritten after start: it is the current target, the first goal is just where it began
+    const f=el('p','focus','Done when: '+p.definitionOfDone);f.title=p.definitionOfDone;c.append(f);
+    if(p.goal){const o=el('p','origin','Started as: '+p.goal);o.title=p.goal;c.append(o)}
+  }else{
+    if(p.goal)c.append(el('p','goal',p.goal));
+    if(p.definitionOfDone)c.append(el('p','dod','Done when: '+p.definitionOfDone));
+  }
   if(p.counts){
     const k=p.counts;
     c.append(el('div','nums',`${k.backlog} backlog · ${k.in_progress} in progress · ${k.review} in review · ${k.done} done`+(k.blocked?` · ${k.blocked} blocked`:'')+(p.tokens?` · ${fmtTokens(p.tokens)} tokens`:'')));

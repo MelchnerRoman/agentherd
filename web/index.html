@@ -84,6 +84,9 @@ a.btn:hover{border-color:var(--accent)}
 #detail pre{white-space:pre-wrap;font:14px/1.5 var(--sans);margin:6px 0}
 #detail ul{margin:4px 0;padding-left:20px;font-size:13px}
 #detail .x{float:right}
+.shots{display:flex;gap:10px;flex-wrap:wrap;margin:6px 0}
+.shots a{display:grid;gap:3px;font-size:12px;color:var(--mute);text-decoration:none;max-width:220px}
+.shots img{width:220px;max-height:160px;object-fit:cover;object-position:top;border:1px solid var(--line);border-radius:4px}
 aside section{margin-bottom:24px}
 textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px}
 .send{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px;color:var(--mute)}
@@ -234,6 +237,12 @@ function renderDetail(){
   row('Branch',t.branch);row('Commit',t.commit);row('Merged into your branch',mergeState(t)?.text);
   row('Tokens',t.tokens?fmtTokens(t.tokens)+(t.costUsd?' ($'+t.costUsd.toFixed(3)+')':''):null);
   d.append(dl);
+  if(t.shots&&t.shots.length){
+    d.append(el('b','','Screenshots'));
+    const g=el('div','shots');
+    t.shots.forEach(f=>{const a=el('a');a.href=`/shots/T${t.id}/${encodeURIComponent(f)}?v=${t.attempts||0}`;a.target='_blank';a.rel='noopener';const i=el('img');i.src=a.href;i.alt=f;i.loading='lazy';a.append(i,f);g.append(a)});
+    d.append(g);
+  }
   if(t.status!=='done'){const r=el('button','','Restart task');r.title='Back to the backlog with fresh attempts; work so far is kept';r.onclick=()=>post('/api/control',{action:'restart',taskId:t.id});d.append(r)}
   if(t.notes&&t.notes.length){d.append(el('b','','Notes'));const ul=el('ul');t.notes.forEach(n=>ul.append(el('li','',n)));d.append(ul)}
 }

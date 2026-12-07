@@ -23,6 +23,7 @@ function describe({ folder, lastUsed }) {
   return {
     folder, name: path.basename(folder), lastUsed, exists, status, port: d?.port ?? null,
     goal: state?.goal ?? '', definitionOfDone: state?.definitionOfDone ?? '',
+    dodChanged: !!state?.dodChanged,
     counts: state ? counts(state) : null,
     tokens: state ? Object.values(state.usage ?? {}).reduce((a, b) => a + b, 0) : 0,
     merge,

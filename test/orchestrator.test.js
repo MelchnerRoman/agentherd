@@ -663,6 +663,7 @@ test('setDefinitionOfDone wakes the Lead and lifts a goal-reached pause', () => 
   const { state, o, count } = setup();
   Object.assign(state, { status: 'paused', goalReached: true, leadIdle: true });
   o.setDefinitionOfDone('also dark mode');
+  assert.equal(state.dodChanged, true);
   assert.equal(state.status, 'running');
   assert.equal(state.goalReached, false);
   assert.equal(count('lead'), 1);
@@ -1038,4 +1039,20 @@ test('switching between claude and agy clears model picks that belong to the old
   o.providerChanged(true);
   assert.equal(state.globalModel, undefined);
   assert.deepEqual(state.models, {});
+});
+
+test('worker screenshots are kept for the dashboard and the reviewer gets tools to Read them', async () => {
+  const { state, o, last } = setup({ tasks: [{ role: 'frontend' }] });
+  o.tick();
+  const w = last('frontend');
+  fs.mkdirSync(path.join(w.cwd, '.agentherd-shots'));
+  fs.writeFileSync(path.join(w.cwd, '.agentherd-shots', 'home-desktop.png'), 'png');
+  fs.writeFileSync(path.join(w.cwd, '.agentherd-shots', '../evil.png'), 'x'); // outside the folder: ignored
+  await w.resolve(done()); // 20 lines: normally a zero-tool review
+  assert.deepEqual(state.tasks[0].shots, ['home-desktop.png']);
+  assert.ok(fs.existsSync(path.join(state.folder, '.agentherd', 'shots', 'T1', 'home-desktop.png')));
+  assert.ok(!gitModule.changeStats(w.cwd).some((f) => f.file.includes('agentherd-shots'))); // never committed
+  const r = last('reviewer');
+  assert.equal(r.noTools, false);
+  assert.match(r.prompt, /\.agentherd-shots\/home-desktop\.png/);
 });
