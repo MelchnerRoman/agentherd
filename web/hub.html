@@ -35,6 +35,7 @@ h2{margin:0 0 10px;font:600 13px/1 var(--sans);text-transform:uppercase;letter-s
 .goal{margin:0}
 .dod{margin:0;color:var(--mute);font-size:13px}
 .focus{margin:0;white-space:pre-line;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.ask{margin:0;color:var(--accent);font-weight:600}
 .origin{margin:0;color:var(--mute);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nums{color:var(--mute);font-size:13px}
 .mg{font-size:13px;color:var(--warn);font-weight:600}
@@ -52,6 +53,8 @@ button:disabled{opacity:.5;cursor:default}
 form{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;display:grid;gap:10px}
 label{display:grid;gap:4px;font-size:13px;font-weight:600}
 label span{font-weight:400;color:var(--mute)}
+label.check{display:block}
+label.check span{display:block;margin-top:2px}
 input,textarea{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 9px;width:100%}
 textarea{min-height:70px;resize:vertical}
 .err{color:var(--bad);font-size:13px;min-height:1em;margin:0}
@@ -79,6 +82,7 @@ textarea{min-height:70px;resize:vertical}
         <textarea id="goal"></textarea></label>
       <label>When is it done? <span>Optional. The team pauses once this is met, e.g. "login works, 3 pages, tests pass".</span>
         <textarea id="dod"></textarea></label>
+      <label class="check"><input type="checkbox" id="brief" checked> Start with a brief <span>The team first writes who it is for, the features, the tech stack and the design, and builds only after you approve it.</span></label>
       <p id="err" class="err" role="alert"></p>
       <button class="primary">Start team</button>
     </form>
@@ -110,6 +114,8 @@ function card(p){
   top.append(el('span','pill '+pillCls,p.status==='new'?'not started':p.status));
   c.append(top,el('div','folder',p.folder));
   if(!p.exists){c.append(el('p','dod','This folder no longer exists.'))}
+  if(p.question)c.append(el('p','ask','The Lead asks you: '+p.question));
+  else if(p.phase==='brief')c.append(el('p','ask','Kickoff: writing the brief for you to approve'));
   if(p.dodChanged){
     // the DoD was rewritten after start: it is the current target, the first goal is just where it began
     const f=el('p','focus','Done when: '+p.definitionOfDone);f.title=p.definitionOfDone;c.append(f);
@@ -171,7 +177,7 @@ $('new').onsubmit=async(e)=>{
   $('err').textContent='';
   const btn=e.submitter;btn.disabled=true;btn.textContent='Starting…';
   try{
-    const r=await post('/api/start',{folder:$('folder').value.trim(),goal:$('goal').value,definitionOfDone:$('dod').value});
+    const r=await post('/api/start',{folder:$('folder').value.trim(),goal:$('goal').value,definitionOfDone:$('dod').value,brief:$('brief').checked});
     $('new').reset();
     flash(r.stopped&&r.stopped.length?'Stopped the team in '+r.stopped.join(', ')+'.':'');
     window.open(`http://localhost:${r.port}`,'_blank','noopener');

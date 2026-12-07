@@ -2,7 +2,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadState, saveState, counts, log } from './store.js';
-import { prepareRepo, deleteConflictBranches, mergeStatus, mergeIntoOwnerBranch } from './git.js';
+import { prepareRepo, deleteConflictBranches, mergeStatus, mergeIntoOwnerBranch, mainWorktreePath } from './git.js';
+import { createPreview, staticFile } from './preview.js';
 import { createOrchestrator } from './orchestrator.js';
 import { ROLES } from './roles.js';
 import { registerProject } from './projects.js';
@@ -47,9 +48,13 @@ try { providerEnv(providers[state.provider]); } catch (e) {
 let timer = null;
 // is the team's work in the owner's branch yet? (git only; not saved in state.json)
 let merge = null;
-const payload = () => JSON.stringify({
-  ...state, counts: counts(state), providers: providerList(providers), providerLabel: providers[state.provider]?.label, merge,
-});
+const preview = createPreview({ dir: () => mainWorktreePath(folder), onChange: () => push() });
+const payload = () => {
+  const { root, ...pv } = preview.get();
+  return JSON.stringify({
+    ...state, counts: counts(state), providers: providerList(providers), providerLabel: providers[state.provider]?.label, merge, preview: pv,
+  });
+};
 const push = () => { // throttle SSE to 4/s, trailing edge
   if (timer) return;
   timer = setTimeout(() => {
@@ -88,6 +93,7 @@ const readJson = (req) => new Promise((resolve, reject) => {
 // Hand over to a fresh process on the same port; dashboards and the terminal view reconnect by themselves.
 function restartOnNewCode() {
   log(state, 'agentHerd', 'agentHerd was updated; restarting on the new code');
+  preview.stop();
   saveState(state);
   const port = server.address().port;
   server.close();
@@ -104,6 +110,7 @@ function restartOnNewCode() {
 }
 
 function shutdown() {
+  preview.stop();
   orch.stopAll();
   saveState(state);
   fs.rmSync(daemonFile, { force: true });
@@ -129,6 +136,22 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache' });
       return fs.createReadStream(file).pipe(res);
     }
+    // a static app (index.html) served from the team's branch
+    if (req.method === 'GET' && pathname.startsWith('/preview')) {
+      const { root } = preview.get();
+      const hit = root && staticFile(root, pathname);
+      if (!hit) return send(res, 404, { error: 'not found' });
+      res.writeHead(200, { 'Content-Type': hit.type, 'Cache-Control': 'no-cache' });
+      return fs.createReadStream(hit.file).pipe(res);
+    }
+    // the team's planning docs (brief, design, acceptance, assets) as they are on its branch
+    const doc = req.method === 'GET' && pathname.match(/^\/doc\/([A-Z][A-Z_]*\.md)$/);
+    if (doc) {
+      const file = path.join(mainWorktreePath(folder), 'docs', doc[1]);
+      if (!fs.existsSync(file)) return send(res, 404, { error: `docs/${doc[1]} does not exist yet` });
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
+      return fs.createReadStream(file).pipe(res);
+    }
     if (req.method === 'GET' && pathname === '/api/state') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(payload());
@@ -150,7 +173,7 @@ const server = http.createServer(async (req, res) => {
         const text = typeof body.text === 'string' ? body.text.trim() : '';
         if (!text) return send(res, 400, { error: 'empty text' });
         const targetRole = body.role;
-        if (targetRole !== undefined && (typeof targetRole !== 'string' || !['lead', 'frontend', 'backend', 'qa', 'researcher'].includes(targetRole))) {
+        if (targetRole !== undefined && (typeof targetRole !== 'string' || !(targetRole === 'lead' || ROLES[targetRole]?.kind === 'worker'))) {
           return send(res, 400, { error: 'unknown target role' });
         }
         const routed = orch.sendMessage(text, targetRole);
@@ -186,7 +209,7 @@ const server = http.createServer(async (req, res) => {
         push();
         return send(res, 200, { ok: true });
       }
-      if (action !== undefined && !['pause', 'resume', 'stop', 'clearBacklog', 'restart', 'mergeToBranch'].includes(action)) return send(res, 400, { error: 'unknown action' });
+      if (action !== undefined && !['pause', 'resume', 'stop', 'clearBacklog', 'restart', 'mergeToBranch', 'preview', 'previewStop'].includes(action)) return send(res, 400, { error: 'unknown action' });
       if (action === 'mergeToBranch') {
         const r = mergeIntoOwnerBranch(folder);
         log(state, 'agentHerd', r.ok ? (r.commit ? `merged agentherd into ${r.branch} (${r.commit})` : `nothing to merge into ${r.branch}`) : `merge into your branch failed: ${r.error}`);
@@ -195,6 +218,8 @@ const server = http.createServer(async (req, res) => {
         push();
         return send(res, r.ok ? 200 : 409, r.ok ? r : { error: r.error });
       }
+      if (action === 'preview') { const { root, ...pv } = preview.start(); push(); return send(res, 200, { ok: true, preview: pv }); }
+      if (action === 'previewStop') { preview.stop(); return send(res, 200, { ok: true }); }
       if (action === 'clearBacklog') { const n = orch.clearBacklog(); push(); return send(res, 200, { ok: true, cleared: n }); }
       if (action === 'restart') {
         if (!Number.isInteger(taskId)) return send(res, 400, { error: 'taskId must be a number' });
@@ -202,7 +227,8 @@ const server = http.createServer(async (req, res) => {
         push();
         return send(res, 200, { ok: true });
       }
-      if (maxAgents !== undefined && !(Number.isInteger(maxAgents) && maxAgents >= 1 && maxAgents <= 6)) return send(res, 400, { error: 'maxAgents must be 1..6' });
+      const roleCount = Object.keys(ROLES).length;
+      if (maxAgents !== undefined && !(Number.isInteger(maxAgents) && maxAgents >= 1 && maxAgents <= roleCount)) return send(res, 400, { error: `maxAgents must be 1..${roleCount}` });
       if (provider !== undefined && (typeof provider !== 'string' || !Object.hasOwn(providers, provider))) return send(res, 400, { error: 'unknown provider' });
       if (provider !== undefined) {
         try { providerEnv(providers[provider]); } catch (e) { return send(res, 400, { error: e.message }); }

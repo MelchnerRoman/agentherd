@@ -22,7 +22,7 @@ function describe({ folder, lastUsed }) {
   const status = !state ? 'new' : !d ? 'stopped' : state.goalReached ? 'goal reached' : state.status;
   return {
     folder, name: path.basename(folder), lastUsed, exists, status, port: d?.port ?? null,
-    goal: state?.goal ?? '', definitionOfDone: state?.definitionOfDone ?? '',
+    goal: state?.goal ?? '', definitionOfDone: state?.definitionOfDone ?? '', question: state?.question?.text ?? '', phase: state?.phase ?? 'build',
     dodChanged: !!state?.dodChanged,
     counts: state ? counts(state) : null,
     tokens: state ? Object.values(state.usage ?? {}).reduce((a, b) => a + b, 0) : 0,
@@ -70,7 +70,7 @@ export function createHub() {
           const existingCode = fs.readdirSync(folder).some((f) => !['.git', '.agentherd', '.DS_Store'].includes(f));
           if (!goal && !existingCode) return send(res, 400, { error: 'an empty folder needs a goal: what should the team build?' });
           const dod = typeof body.definitionOfDone === 'string' ? body.definitionOfDone.trim().slice(0, 2000) : '';
-          createState(folder, { goal: goal || 'Understand this codebase and improve it', existingCode, definitionOfDone: dod });
+          createState(folder, { goal: goal || 'Understand this codebase and improve it', existingCode, definitionOfDone: dod, brief: !!goal && body.brief !== false });
         }
         registerProject(folder);
         const stopped = await stopOtherTeams(folder);

@@ -84,6 +84,14 @@ a.btn:hover{border-color:var(--accent)}
 #detail pre{white-space:pre-wrap;font:14px/1.5 var(--sans);margin:6px 0}
 #detail ul{margin:4px 0;padding-left:20px;font-size:13px}
 #detail .x{float:right}
+.ask{border:1px solid var(--accent);border-radius:6px;padding:10px 12px;margin-bottom:10px}
+.ask p{margin:4px 0 0;white-space:pre-wrap}
+.ask .docs,.docs{font-size:13px;margin-top:6px}
+.docs a{margin-right:10px}
+#pvnote{font-size:12px;color:var(--mute);max-width:28ch}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
+.gallery a{font-size:11px;color:var(--mute);text-decoration:none;overflow-wrap:anywhere}
+.gallery img{width:100%;height:90px;object-fit:cover;object-position:top;border:1px solid var(--line);border-radius:4px;display:block}
 .shots{display:flex;gap:10px;flex-wrap:wrap;margin:6px 0}
 .shots a{display:grid;gap:3px;font-size:12px;color:var(--mute);text-decoration:none;max-width:220px}
 .shots img{width:220px;max-height:160px;object-fit:cover;object-position:top;border:1px solid var(--line);border-radius:4px}
@@ -99,7 +107,7 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
 </head>
 <body>
 <header>
-  <div class="goal"><h1 id="goal">Connecting to the team…</h1><p id="doneline" hidden></p><p id="folder"></p><p id="mergeline" hidden></p></div>
+  <div class="goal"><h1 id="goal">Connecting to the team…</h1><p id="doneline" hidden></p><p id="folder"></p><p id="mergeline" hidden></p><p id="docs" class="docs" hidden></p></div>
   <div class="controls">
     <a class="btn" href="http://localhost:4320" title="All projects: start, stop and switch">All projects</a>
     <span id="status" class="pill"></span>
@@ -107,6 +115,9 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
     <button id="resume" class="primary">Resume</button>
     <button id="stop">Stop</button>
     <button id="clear" title="Remove every task waiting in the backlog">Clear backlog</button>
+    <button id="preview" title="Run the team's current app (its branch, before you merge) and open it">Preview</button>
+    <button id="pvstop" hidden>Stop preview</button>
+    <span id="pvnote"></span>
     <label>Agents at once <select id="max"></select></label>
     <label>Provider <select id="provider" title="Agent provider profile"></select></label>
     <label>Model <select id="gmodel" title="Model for all agents. A pick on an agent card overrides it. Changing it also resumes a usage-limit pause."></select></label>
@@ -125,9 +136,11 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
   </div>
   <aside>
     <section>
+      <div id="ask" class="ask" hidden><b>The Lead asks you</b><p id="asktext"></p><div class="docs" id="askdocs"></div></div>
       <h2>Message the team</h2>
       <div class="send" style="margin:0 0 6px"><label>Send to <select id="target" title="Direct worker tasks bypass the Lead and run with a fresh isolated context">
         <option value="">Lead (plan team)</option>
+        <option value="designer">Designer (direct, fresh context)</option>
         <option value="frontend">Frontend dev (direct, fresh context)</option>
         <option value="backend">Backend dev (direct, fresh context)</option>
         <option value="qa">QA (direct, fresh context)</option>
@@ -141,11 +154,12 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
       <textarea id="dod" placeholder="When is the goal reached? e.g. login works, 3 pages, tests pass. The team pauses once it is met."></textarea>
       <div class="send"><span id="dodsaved"></span><button id="dodsave">Save</button></div>
     </section>
+    <section id="gallerysec" hidden><h2>Screenshots</h2><div id="gallery" class="gallery"></div></section>
     <section><h2>Activity</h2><ul id="feed" class="feed"></ul></section>
   </aside>
 </main>
 <script>
-const ROLES={lead:'Lead',researcher:'Researcher',frontend:'Frontend dev',backend:'Backend dev',qa:'QA',reviewer:'Reviewer'};
+const ROLES={lead:'Lead',researcher:'Researcher',designer:'Designer',frontend:'Frontend dev',backend:'Backend dev',qa:'QA',reviewer:'Reviewer'};
 const COLS=[['backlog','Backlog'],['in_progress','In progress'],['review','Review'],['done','Done']];
 const $=id=>document.getElementById(id);
 let S=null, selected=null, stopped=false, down=false, flashT, providerSig='';
@@ -271,10 +285,30 @@ function render(){
   const psig=plist.map(p=>p.name+'='+p.label).join('|');
   if(psig!==providerSig){providerSig=psig;pv.replaceChildren();for(const p of plist)pv.append(new Option(p.label,p.name));}
   if(document.activeElement!==pv)pv.value=s.provider||'antigravity';
+  const docLinks=(names)=>names.map(([f,l])=>{const a=el('a','',l);a.href='/doc/'+f;a.target='_blank';a.rel='noopener';return a});
+  const docs=[];
+  if(s.phase==='brief'||s.question)docs.push(['BRIEF.md','Brief'],['DESIGN.md','Design']);
+  if(s.acceptance&&s.acceptance.command)docs.push(['ACCEPTANCE.md','Acceptance tests']);
+  $('docs').hidden=!docs.length;$('docs').replaceChildren(...docLinks(docs));
+  $('ask').hidden=!s.question;
+  if(s.question){
+    $('asktext').textContent=s.question.text;
+    $('askdocs').replaceChildren(...(s.phase==='brief'?docLinks([['BRIEF.md','Read the brief'],['DESIGN.md','Read the design']]):[]));
+    $('msg').placeholder='Your answer to the Lead (sent to the Lead). Cmd+Enter sends.';
+  }else $('msg').placeholder='Tell the Lead what you want next, or pick an agent / type @frontend … for a direct fresh-context task. Cmd+Enter sends.';
+  const prv=s.preview||{status:'off'};
+  $('preview').textContent=prv.status==='running'?'Open preview':prv.status==='starting'?'Starting preview…':'Preview';
+  $('preview').disabled=prv.status==='starting';
+  $('pvstop').hidden=prv.status!=='running'&&prv.status!=='starting';
+  $('pvnote').textContent=prv.status==='failed'||prv.status==='starting'?prv.note||'':'';
+  const shots=s.tasks.filter(t=>t.shots&&t.shots.length).sort((a,b)=>b.id-a.id).flatMap(t=>t.shots.map(f=>[t,f])).slice(0,12);
+  $('gallerysec').hidden=!shots.length;
+  $('gallery').replaceChildren(...shots.map(([t,f])=>{const a=el('a');a.href=`/shots/T${t.id}/${encodeURIComponent(f)}?v=${t.attempts||0}`;a.target='_blank';a.rel='noopener';a.title='#'+t.id+' '+t.title;const i=el('img');i.src=a.href;i.alt=f;i.loading='lazy';a.append(i,'#'+t.id+' '+f);return a}));
   const bn=$('banner');
-  bn.hidden=s.status!=='limited'&&!s.goalReached;
+  bn.hidden=s.status!=='limited'&&!s.goalReached&&s.phase!=='brief';
   if(s.status==='limited')bn.textContent='Usage limit reached. The team resumes'+(s.resumeAt?' at '+new Date(s.resumeAt).toLocaleTimeString():' soon')+'. Pick another Model or Provider above to continue now.';
   else if(s.goalReached)bn.textContent='Goal reached: the team paused so it stops using tokens. Send a message or press Resume to keep going.';
+  else if(s.phase==='brief')bn.textContent=s.question?'Kickoff: the brief is ready. Read it and answer the Lead (approve it, or say what to change) to start the build.':'Kickoff: the team writes a brief (who it is for, features, stack, design) for you to approve before anything is built.';
 
   const activeProv=plist.find(p=>p.name===s.provider);
   const baseModels=activeProv&&activeProv.cli==='agy'?AGY_MODELS:CLAUDE_MODELS;
@@ -361,7 +395,14 @@ function retry(n){
     .catch(()=>n<4?retry(n+1):showStopped()),Math.min(1500*2**n,3000));
 }
 
-for(let i=1;i<=6;i++)$('max').append(new Option(i,i));
+for(let i=1;i<=Object.keys(ROLES).length;i++)$('max').append(new Option(i,i));
+$('preview').onclick=async()=>{
+  const p=S&&S.preview;
+  if(p&&p.status==='running'){window.open(p.url,'_blank','noopener');return}
+  const r=await post('/api/control',{action:'preview'});
+  if(r&&r.preview&&r.preview.status==='running')window.open(r.preview.url,'_blank','noopener');
+};
+$('pvstop').onclick=()=>post('/api/control',{action:'previewStop'});
 $('pause').onclick=()=>post('/api/control',{action:'pause'});
 $('resume').onclick=()=>post('/api/control',{action:'resume'});
 $('stop').onclick=()=>{if(confirm('Stop the team? Running agents are cancelled.'))post('/api/control',{action:'stop'})};

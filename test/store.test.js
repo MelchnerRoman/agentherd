@@ -12,7 +12,7 @@ test('createState then loadState round-trips', () => {
   const dir = tmp();
   const s = createState(dir, opts);
   assert.equal(loadState(dir).goal, 'todo app');
-  assert.equal(Object.keys(s.agents).length, 6);
+  assert.equal(Object.keys(s.agents).length, 7);
 });
 
 test('existingCode seeds researcher task', () => {

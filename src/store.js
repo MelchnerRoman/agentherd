@@ -27,10 +27,11 @@ export function saveState(state) {
   fs.renameSync(file + '.tmp', file);
 }
 
-export function createState(folder, { goal, existingCode, definitionOfDone = '' }) {
+// brief: start with a kickoff brief the owner approves before anything is built
+export function createState(folder, { goal, existingCode, definitionOfDone = '', brief = false }) {
   const state = {
     folder, goal, definitionOfDone, dodChanged: false, existingCode, provider: 'antigravity',
-    status: 'running', resumeAt: null, maxAgents: 6, nextId: 1,
+    status: 'running', resumeAt: null, maxAgents: ROLES.length, nextId: 1, phase: brief ? 'brief' : 'build',
     tasks: [], messages: [], activity: [],
     agents: Object.fromEntries(ROLES.map((r) => [r, { status: 'idle', taskId: null }])),
   };

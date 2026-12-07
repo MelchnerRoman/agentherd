@@ -21,6 +21,8 @@ export function renderView(state, { width, height, disconnected = false }) {
   const lines = [
     `agentHerd · ${path.basename(state.folder)} · ${disconnected ? 'lost connection to the team, reconnecting…' : status} · agents ${working}/${state.maxAgents}${provider ? ` · provider ${provider}` : ''}${state.globalModel ? ` · model ${state.globalModel}` : ''}`,
     `Backlog ${c.backlog} · In progress ${c.in_progress} · Review ${c.review} · Done ${c.done} · Blocked ${c.blocked}${total ? ` · ${tok(total)} tokens` : ''}${totalCost > 0 ? ` ($${totalCost.toFixed(2)})` : ''}`,
+    ...(state.phase === 'brief' ? ['Kickoff: the team writes docs/BRIEF.md and docs/DESIGN.md for you to approve before anything is built'] : []),
+    ...(state.question ? [`❓ The Lead asks: ${state.question.text}  (your next message answers it)`] : []),
     ...(state.definitionOfDone ? [`Done when: ${state.definitionOfDone}`] : []),
     ...(state.merge?.branch ? [state.merge.ahead
       ? `Not merged into ${state.merge.branch} yet: ${state.merge.unmergedTaskIds.length ? state.merge.unmergedTaskIds.map((i) => `T${i}`).join(' ') : `${state.merge.ahead} commits`} · run git merge agentherd`
@@ -41,7 +43,7 @@ export function renderView(state, { width, height, disconnected = false }) {
   return lines.map((l) => clip(l, width)).join('\n');
 }
 
-const HELP = 'Type a wish for the Lead, @frontend/@backend/@qa/@researcher <task> for a direct fresh-context task, or: /pause /resume /stop /tasks /task <id> /agents <n> /restart <id> /clear /merge /done <text> /model <role|all> <name|default> /budget <usd|off> /stats /provider [name] /hub /web /quit /help';
+const HELP = 'Type a wish for the Lead, @designer/@frontend/@backend/@qa/@researcher <task> for a direct fresh-context task, or: /pause /resume /stop /tasks /task <id> /agents <n> /restart <id> /clear /merge /done <text> /model <role|all> <name|default> /budget <usd|off> /stats /provider [name] /hub /web /quit /help';
 
 export function statsText(state) {
   const tok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n ?? 0));

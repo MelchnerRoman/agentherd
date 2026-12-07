@@ -48,16 +48,16 @@ try {
       const existingCode = fs.readdirSync(folder).some((f) => !['.git', '.agentherd', '.DS_Store'].includes(f));
       const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
       const eof = new Promise((r) => rl.once('close', () => r(null)));
-      let goal = '';
+      let goal = '', brief = true;
       while (!goal) {
         const a = await Promise.race([eof, rl.question('What should the team build? (an idea, a direction, or leave empty to have them study this code and improve it)\n> ')]);
         if (a === null) { console.error('No goal given.'); process.exit(1); }
         goal = a.trim();
-        if (!goal && existingCode) goal = 'Understand this codebase and improve it';
+        if (!goal && existingCode) { goal = 'Understand this codebase and improve it'; brief = false; }
       }
       const dod = await Promise.race([eof, rl.question('When is it done? (optional, e.g. "login works, 3 pages, tests pass"; the team pauses once it is met. Leave empty to let the Lead judge)\n> ')]);
       rl.close();
-      createState(folder, { goal, existingCode, definitionOfDone: (dod ?? '').trim() });
+      createState(folder, { goal, existingCode, definitionOfDone: (dod ?? '').trim(), brief });
     }
     const { port } = await startTeam();
     startTui(port, folder);

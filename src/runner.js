@@ -21,6 +21,7 @@ const LANG_TOOLS = [
   // Rust, Go, C/C++, Swift, JVM, .NET, Ruby, PHP, Elixir, Zig & build tools
   'Bash(cargo *)', 'Bash(rustc *)', 'Bash(go *)', 'Bash(make*)', 'Bash(cmake *)', 'Bash(gcc *)', 'Bash(g++ *)', 'Bash(clang *)',
   'Bash(swift *)', 'Bash(java *)', 'Bash(javac *)', 'Bash(mvn *)', 'Bash(gradle *)', 'Bash(./gradlew *)',
+  'Bash(xcrun simctl *)', 'Bash(adb *)', 'Bash(emulator *)',
   'Bash(dotnet *)', 'Bash(ruby *)', 'Bash(bundle *)', 'Bash(rspec*)', 'Bash(php *)', 'Bash(composer *)', 'Bash(mix *)', 'Bash(zig *)',
   'Bash(mkdir *)', 'Bash(cp *)', 'Bash(mv *)', 'Bash(touch *)',
 ];

@@ -1056,3 +1056,71 @@ test('worker screenshots are kept for the dashboard and the reviewer gets tools 
   assert.equal(r.noTools, false);
   assert.match(r.prompt, /\.agentherd-shots\/home-desktop\.png/);
 });
+
+const leadOut = (extra = {}) => ({ ok: true, output: { summary: 's', newTasks: [], dropTaskIds: [], goalReached: false, ...extra } });
+
+test('the Lead can ask the owner; the next message to the Lead answers it', async () => {
+  const { state, o, last } = setup();
+  o.tick();
+  await last('lead').resolve(leadOut({ question: 'Dark or light theme first?' }));
+  assert.equal(state.question.text, 'Dark or light theme first?');
+  o.sendMessage('dark');
+  assert.equal(state.question, null);
+  assert.match(state.messages.at(-1).text, /Answer to your question "Dark or light theme first\?": dark/);
+  assert.match(last('lead').prompt, /Answer to your question/);
+});
+
+test('@designer creates a direct designer task', () => {
+  const { state, o } = setup();
+  assert.equal(o.sendMessage('@designer tighten the header spacing').routed, 'designer');
+  assert.equal(state.tasks.at(-1).role, 'designer');
+});
+
+test('brief phase: only research/design tasks until the owner approves, then the brief DoD applies', async () => {
+  const { state, o, last } = setup();
+  state.phase = 'brief';
+  o.tick();
+  assert.match(last('lead').prompt, /Kickoff phase/);
+  await last('lead').resolve(leadOut({ newTasks: [
+    { title: 'Write the brief', description: 'd', role: 'researcher' },
+    { title: 'Build the login page', description: 'd', role: 'frontend' },
+  ], goalReached: true }));
+  assert.deepEqual(state.tasks.map((t) => t.role), ['researcher']);
+  assert.equal(state.status, 'running'); // goalReached means nothing before the build
+  o.sendMessage('looks good, go');
+  await last('lead').resolve(leadOut({ briefApproved: true, definitionOfDone: 'login works', newTasks: [{ title: 'Build the login page', description: 'd', role: 'frontend' }] }));
+  assert.equal(state.phase, 'build');
+  assert.equal(state.definitionOfDone, 'login works');
+  assert.ok(state.tasks.some((t) => t.role === 'frontend'));
+});
+
+test('with a definition of done, acceptance tests decide whether the goal is reached', async () => {
+  let pass = false;
+  const ran = [];
+  const { state, o, last } = setup({ verifyPasses: async (dir, cmd) => { ran.push(cmd); return pass ? { ok: true } : { ok: false, note: 'login test fails' }; } });
+  state.definitionOfDone = 'login works';
+  o.tick();
+  await last('lead').resolve(leadOut({ goalReached: true }));
+  assert.notEqual(state.status, 'paused');
+  const acc = state.tasks.find((t) => t.acceptance);
+  assert.equal(acc.role, 'qa');
+  // QA writes the tests and names their command; it is kept once the task merges
+  o.tick();
+  await last('qa').resolve(done({ testCommand: 'npx playwright test tests/acceptance' }));
+  await last('reviewer').resolve(review(true));
+  assert.equal(state.acceptance.command, 'npx playwright test tests/acceptance');
+  // failing: the Lead gets the failure and plans again
+  o.tick();
+  await last('lead').resolve(leadOut({ goalReached: true }));
+  await flush();
+  assert.deepEqual(ran, ['npx playwright test tests/acceptance']);
+  assert.notEqual(state.status, 'paused');
+  assert.match(state.acceptance.failure, /login test fails/);
+  assert.match(last('lead').prompt, /acceptance tests fail/);
+  // passing: paused with the goal reached
+  pass = true;
+  await last('lead').resolve(leadOut({ goalReached: true }));
+  await flush();
+  assert.equal(state.status, 'paused');
+  assert.equal(state.goalReached, true);
+});

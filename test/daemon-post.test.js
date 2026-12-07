@@ -59,7 +59,7 @@ test('POST endpoint validation and acceptance', async () => {
     assert.equal((await post(port, '/api/message', b)).status, 400, JSON.stringify(b));
   }
   // missing / invalid fields: control
-  for (const b of [{}, { action: 'explode' }, { action: 5 }, { maxAgents: 0 }, { maxAgents: 7 }, { maxAgents: 2.5 }, { maxAgents: '3' }, { maxAgents: null },
+  for (const b of [{}, { action: 'explode' }, { action: 5 }, { maxAgents: 0 }, { maxAgents: 8 }, { maxAgents: 2.5 }, { maxAgents: '3' }, { maxAgents: null },
     { provider: 5 }, { provider: 'nope' }, { provider: null }, { provider: '' }, { provider: 'needsEnv' },
     { runBudgetUsd: -1 }, { runBudgetUsd: 101 }, { runBudgetUsd: '0.5' }, { globalModel: 5 }, { globalModel: 'rm -rf /' }, { globalModel: null }]) {
     assert.equal((await post(port, '/api/control', b)).status, 400, JSON.stringify(b));

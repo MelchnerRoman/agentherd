@@ -20,11 +20,13 @@ const LARGE_REVIEW_LINES = 150;
 const DONE_PROMPT_CAP = 15;
 const NOTE_PROMPT_CAP = 2;
 const DOCS_OR_TESTS = /(^|\/)(docs?|tests?|__tests__|spec)\/|\.(md|mdx|rst)$|[._-](test|spec)\.[^/]+$/i;
-const DIRECT_MENTION = /^@(frontend|backend|qa|researcher|lead)\b[:,\s-]*(.*)$/is;
+const DIRECT_MENTION = /^@(designer|frontend|backend|qa|researcher|lead)\b[:,\s-]*(.*)$/is;
 // fast/cheap tiers; `-mini` not `mini`, which would match every gemini-* model
 export const CHEAP_MODEL = /haiku|-mini\b|\bair\b|fast|flash|k2\.6|kimi-for-coding|-low\b/i;
 const REJECTIONS_KEPT = 20;
-const TESTED_ROLES = new Set(['frontend', 'backend']);
+const TESTED_ROLES = new Set(['designer', 'frontend', 'backend']);
+const BRIEF_ROLES = new Set(['researcher', 'designer']); // all that may run before the owner approves the brief
+const ACCEPTANCE_TRIES = 3; // failed acceptance runs before the team pauses anyway
 const HEAVY_TASK_RE = /\b(refactor|rewrite|redesign|migrate|architect|overhaul|implement full|from scratch)\b/i;
 
 const fmtTask = (t) => `Task T${t.id}: ${t.title}\n${t.description}`;
@@ -35,6 +37,20 @@ const shortTitle = (text) => {
 };
 
 const MAX_REVIEW_SHOTS = 4; // each image costs ~1-2k reviewer tokens
+
+const BRIEF_PHASE = `Kickoff phase: nothing gets built before the owner approves a brief. Plan only researcher/designer tasks:
+1. researcher: docs/BRIEF.md (who it is for, the problem, core features split into MVP and later, main screens and flows, platforms, tech stack with reasons and the alternatives considered, risks, open questions, and a proposed definition of done as checkable points); needsWeb=true.
+2. once that is done, designer: docs/DESIGN.md (visual direction, 2-3 reference styles, palette, type, layout of each main screen and its states).
+When both are done, ask the owner via "question" to approve: summarize the brief in 3-5 lines and name the stack. When the owner approves (or says to skip the brief), set briefApproved=true, return the brief's definition of done in "definitionOfDone", and plan the build. If they ask for changes, plan a revision and ask again.`;
+
+const ACCEPTANCE_TASK = {
+  title: 'Write acceptance tests for the definition of done',
+  role: 'qa',
+  complexity: 'large',
+  description: 'Turn each point of the definition of done into an automated end-to-end check under tests/acceptance/ (Playwright for web UI, CLI or API tests otherwise), kept out of the default test suite. ' +
+    'In docs/ACCEPTANCE.md list every point as automated (test name) or manual-only (why it cannot be automated). Each check must pass when its point is met and fail clearly when not; some may fail now. ' +
+    'Return the single command that runs all of them in testCommand.',
+};
 
 export function extractMentionedFiles(rootDir, text) {
   const found = [];
@@ -318,6 +334,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
     if (m.ok) {
       task.status = 'done';
       task.commit = m.commit;
+      if (task.acceptanceCommand) state.acceptance = { command: task.acceptanceCommand, dod: state.definitionOfDone };
       // Direct isolated owner tasks do not wake the Lead just by finishing.
       if (!task.isolated) state.leadIdle = false;
       emit(name(role), `${verb} T${task.id} (${m.commit})`);
@@ -405,12 +422,18 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       if (!res.ok) return failTask(role, task, res.error, 'backlog');
       propose(res.output.newTasks, role);
       if (res.output.status !== 'done') return failTask(role, task, res.output.summary, 'backlog');
+      if (task.acceptance) {
+        const cmd = String(res.output.testCommand ?? '').trim();
+        if (!cmd || /^none\b/i.test(cmd)) return failTask(role, task, 'return the command that runs all acceptance tests in testCommand', 'backlog');
+        task.acceptanceCommand = cmd;
+      }
       git.commitAll(cwd, `T${task.id}: ${task.title}`);
       try { task.shots = git.collectShots?.(state.folder, task.id, cwd) ?? []; } catch { task.shots = []; }
       if (task.sync) return finishSync(role, task, cwd, res.output.testCommand);
       if (git.commitsAhead(cwd) === 0) {
         task.status = 'done';
         task.notes.push('no changes needed');
+        if (task.acceptanceCommand) state.acceptance = { command: task.acceptanceCommand, dod: state.definitionOfDone }; // the tests were there already
         if (!task.isolated) state.leadIdle = false;
         emit(name(role), `finished T${task.id}: no changes needed`);
         try { git.removeTaskWorktree(state.folder, task.id); } catch {}
@@ -518,13 +541,27 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       if (state.rejections.some((r) => r.fresh)) {
         sections.push(`Recent reviewer rejections (look for repeats):\n${list(state.rejections.map((r) => `T${r.taskId} ${r.title}: ${r.note.slice(0, 300)}`))}\n\nCurrent team rules:\n${readRules() || '(none)'}`);
       }
+      if (state.phase === 'brief') sections.push(BRIEF_PHASE);
+      if (state.question) sections.push(`Your question is still waiting for the owner (do not ask again; plan only work that does not depend on it):\n${state.question.text}`);
+      if (state.acceptance?.failure) sections.push(`The acceptance tests fail, so the goal is not reached yet (\`${state.acceptance.command}\`). Plan fixes:\n${state.acceptance.failure}`);
       sections.push(`Up to ${state.maxAgents} agents work at once (one per role). Plan QA tasks only for features that are already done.`);
       return { cwd, prompt: sections.join('\n\n'), effort: leadEffort, maxToolCalls: 20 };
     }, (res) => {
       if (!res.ok) return failLead(res.error);
       leadFailures = 0;
       leadRetryAt = 0;
-      const { summary, newTasks, dropTaskIds = [], goalReached = false, rules } = res.output;
+      const { summary, dropTaskIds = [], goalReached = false, rules, question, briefApproved, definitionOfDone } = res.output;
+      let { newTasks = [] } = res.output;
+      if (state.phase === 'brief' && briefApproved) {
+        state.phase = 'build';
+        if (!state.definitionOfDone && definitionOfDone?.trim()) state.definitionOfDone = definitionOfDone.trim();
+        emit('agentHerd', 'brief approved: the team starts building');
+      }
+      if (state.phase === 'brief') {
+        const held = newTasks.filter((t) => !BRIEF_ROLES.has(t.role));
+        if (held.length) emit('agentHerd', `held back ${held.length} build task${held.length === 1 ? '' : 's'} until you approve the brief`);
+        newTasks = newTasks.filter((t) => BRIEF_ROLES.has(t.role));
+      }
       for (const m of unread) m.read = true;
       for (const r of state.rejections) r.fresh = false;
       if (Array.isArray(rules) && rules.length) writeRules(rules);
@@ -535,13 +572,55 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       addNew(newTasks, 'lead');
       state.leadIdle = true; // replan only after a task finishes, gets blocked, or the owner writes
       emit(name('lead'), summary || 'planned');
-      // stop spending quota once the work is done; a message or Resume continues
-      if (goalReached && !state.tasks.some((t) => OPEN.includes(t.status))) {
-        state.status = 'paused';
-        state.goalReached = true;
-        emit('agentHerd', 'Goal reached: the team paused. Send a message or press Resume to continue.');
+      if (question?.trim() && !state.question) {
+        state.question = { text: question.trim(), t: now() };
+        emit(name('lead'), `asks you: ${state.question.text}`);
       }
+      // stop spending quota once the work is done; a message or Resume continues
+      if (goalReached && state.phase !== 'brief' && !state.tasks.some((t) => OPEN.includes(t.status))) checkGoal();
     }, failLead);
+  }
+
+  const pauseReached = (text) => {
+    state.status = 'paused';
+    state.goalReached = true;
+    emit('agentHerd', text);
+  };
+
+  // The Lead thinks the goal is met. With a definition of done, tests decide: write them first, then run them.
+  function checkGoal() {
+    if (!state.definitionOfDone) return pauseReached('Goal reached: the team paused. Send a message or press Resume to continue.');
+    const acc = state.acceptance;
+    if (!acc?.command || acc.dod !== state.definitionOfDone) {
+      if (state.tasks.some((t) => t.acceptance && t.status !== 'done')) return;
+      const task = addTask(state, { ...ACCEPTANCE_TASK, createdBy: 'agentHerd' });
+      task.acceptance = true;
+      return emit('agentHerd', `the Lead thinks the goal is reached; T${task.id} writes acceptance tests for the definition of done to check it`);
+    }
+    if (acc.running) return;
+    acc.running = true;
+    emit('agentHerd', `checking the definition of done: \`${acc.command}\``);
+    const dir = git.mainWorktreePath(state.folder);
+    verifyPasses(dir, acc.command)
+      .then((r) => r, (e) => ({ ok: false, note: `acceptance check error: ${e.message}` }))
+      .then((r) => {
+        acc.running = false;
+        try { restoreWorktree(dir); } catch {} // test runs leave reports behind; merges need a clean checkout
+        if (r.ok) {
+          Object.assign(acc, { failure: null, fails: 0 });
+          return pauseReached('Goal reached: the acceptance tests pass. The team paused. Send a message or press Resume to continue.');
+        }
+        acc.failure = r.note;
+        acc.fails = (acc.fails ?? 0) + 1;
+        if (acc.fails >= ACCEPTANCE_TRIES) {
+          acc.fails = 0;
+          return pauseReached(`The acceptance tests still fail after ${ACCEPTANCE_TRIES} rounds; the team paused so it stops spending. See docs/ACCEPTANCE.md, then send a message or press Resume.`);
+        }
+        state.leadIdle = false;
+        emit('agentHerd', `the acceptance tests fail, so the goal is not reached yet:\n${r.note}`);
+      })
+      .catch((e) => emit('agentHerd', `acceptance check error: ${e.message}`))
+      .finally(() => { saveState(state); onChange(); tick(); });
   }
 
   function sendMessage(rawText, explicitRole) {
@@ -568,7 +647,10 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       tick();
       return { routed: role, taskId: task.id };
     }
-    state.messages.push({ text, t: now(), read: false });
+    // the next message to the Lead answers its pending question
+    const q = state.question;
+    state.question = null;
+    state.messages.push({ text: q ? `Answer to your question "${q.text}": ${text}` : text, t: now(), read: false });
     state.leadIdle = false;
     emit('Product owner', text);
     tick();
@@ -598,6 +680,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       }
     }
     for (const role of Object.keys(state.agents)) state.agents[role] = { status: 'idle', taskId: null };
+    if (state.acceptance) state.acceptance.running = false; // a check cut off by a restart runs again next time
     emit('agentHerd', 'recovered state');
   }
 
