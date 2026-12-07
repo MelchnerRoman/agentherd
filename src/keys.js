@@ -41,8 +41,8 @@ export function saveKeys(updates) {
     if (!NAMES.has(name)) return `unknown key ${name}`;
     if (value === null || value === '') { delete next[name]; continue; }
     if (typeof value !== 'string' || value.length > 500 || /\s/.test(value.trim()) || !value.trim()) return `${name} must be one line of text without spaces`;
-    // a fal key is <key id>:<key secret>; half of it fails only later, inside an agent run
-    if (name === 'FAL_KEY' && !/^[^:]+:[^:]+$/.test(value.trim())) return 'a fal.ai key looks like key_id:key_secret (copy the whole key, with the colon)';
+    // fal keys are fal_sk_<32 hex> (new) or <key id>:<key secret> (old); half of one fails only later, inside an agent run
+    if (name === 'FAL_KEY' && !/^(fal_sk_[0-9a-f]{32}|[^:]+:[^:]+)$/i.test(value.trim())) return 'that fal.ai key looks incomplete: it is fal_sk_ followed by 32 characters (or key_id:key_secret); copy the whole key';
     next[name] = value.trim();
   }
   fs.mkdirSync(path.dirname(file()), { recursive: true });

@@ -84,6 +84,7 @@ async function fal({ prompt, width, height }, key) {
     headers: { Authorization: `Key ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt, image_size: { width, height }, num_images: 1, output_format: 'png' }),
   });
+  if (r.status === 401) throw new Error('fal.ai rejected FAL_KEY (401): it must be the whole key, key_id:key_secret, not only the key ID');
   if (!r.ok) throw new Error(`fal.ai: ${r.status} ${(await r.text()).slice(0, 300)}`);
   return download((await r.json()).images?.[0]?.url, 'fal.ai');
 }

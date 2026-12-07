@@ -74,7 +74,8 @@ test('API keys: saved privately, never sent back, passed to agents, removable', 
   const secret = 'test-id:0123456789abcd';
   assert.equal((await call('POST', '/api/keys', { keys: { NOPE: 'x' } })).status, 400);
   assert.equal((await call('POST', '/api/keys', { keys: { FAL_KEY: 'two words' } })).status, 400);
-  assert.equal((await call('POST', '/api/keys', { keys: { FAL_KEY: 'only-the-key-id-0123' } })).status, 400); // half a fal key
+  assert.equal((await call('POST', '/api/keys', { keys: { FAL_KEY: 'fal_sk_0123456789abcdef0123456' } })).status, 400); // a key cut off at a line break
+  assert.equal((await call('POST', '/api/keys', { keys: { FAL_KEY: 'fal_sk_0123456789abcdef0123456789abcdef' } })).status, 200); // new-style key
   const r = await call('POST', '/api/keys', { keys: { FAL_KEY: secret } });
   assert.equal(r.status, 200);
   assert.ok(!JSON.stringify(r.body).includes(secret));
