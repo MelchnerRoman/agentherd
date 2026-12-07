@@ -29,6 +29,7 @@ header{padding:20px 24px 14px;display:flex;flex-wrap:wrap;gap:16px 32px;align-it
 .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pill{padding:3px 10px;border-radius:99px;border:1px solid var(--line);font-size:13px;font-weight:600}
 .pill.running{color:var(--work);border-color:var(--work)}
+.pill.waiting{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .pill.paused,.pill.limited{color:var(--warn);border-color:var(--warn)}
 .pill.stopped{color:var(--bad);border-color:var(--bad)}
 button,select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer}
@@ -84,9 +85,17 @@ a.btn:hover{border-color:var(--accent)}
 #detail pre{white-space:pre-wrap;font:14px/1.5 var(--sans);margin:6px 0}
 #detail ul{margin:4px 0;padding-left:20px;font-size:13px}
 #detail .x{float:right}
-.ask{border:1px solid var(--accent);border-radius:6px;padding:10px 12px;margin-bottom:10px}
-.ask p{margin:4px 0 0;white-space:pre-wrap}
-.ask .docs,.docs{font-size:13px;margin-top:6px}
+.askbar{margin:0;padding:16px 24px;background:color-mix(in srgb,var(--accent) 12%,var(--panel));border-left:5px solid var(--accent);border-bottom:2px solid var(--accent);display:grid;gap:10px}
+.askbar[hidden]{display:none}
+.askbar-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.askbar-badge{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;background:var(--accent);color:var(--accent-ink);font-size:12px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+.askbar-dot{width:8px;height:8px;border-radius:50%;background:currentColor;animation:askpulse 1.4s ease-in-out infinite}
+@keyframes askpulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.8)}}
+.askbar-text{margin:0;white-space:pre-wrap;font-size:15px;line-height:1.5;max-width:92ch}
+.askbar-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.askbar-reply{display:flex;gap:8px;align-items:center;max-width:72ch}
+.askbar-reply input{flex:1;min-width:200px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 10px;font:inherit;color:inherit}
+.docs{font-size:13px;margin-top:6px}
 .docs a{margin-right:10px}
 #pvnote{font-size:12px;color:var(--mute);max-width:28ch}
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
@@ -124,6 +133,19 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
     <label>Model <select id="gmodel" title="Model for all agents. A pick on an agent card overrides it. Changing it also resumes a usage-limit pause."></select></label>
   </div>
 </header>
+<section id="askbar" class="askbar" role="alert" hidden>
+  <div class="askbar-head">
+    <span class="askbar-badge"><span class="askbar-dot"></span>Action needed</span>
+    <b id="asktitle">The Lead is waiting for your reply</b>
+    <span class="docs" id="askdocs" style="margin:0"></span>
+  </div>
+  <p id="asktext" class="askbar-text"></p>
+  <div id="askactions" class="askbar-actions"></div>
+  <div class="askbar-reply">
+    <input id="askinput" type="text" placeholder="Type a quick reply to the Lead and press Enter…">
+    <button id="asksend" class="primary">Send reply</button>
+  </div>
+</section>
 <p id="banner" class="banner" hidden></p>
 <p id="conn" class="banner" role="alert" hidden></p>
 <main>
@@ -137,7 +159,6 @@ textarea{width:100%;min-height:84px;resize:vertical;background:var(--panel);bord
   </div>
   <aside>
     <section>
-      <div id="ask" class="ask" hidden><b>The Lead asks you</b><p id="asktext"></p><div class="docs" id="askdocs"></div></div>
       <h2>Message the team</h2>
       <div class="send" style="margin:0 0 6px"><label>Send to <select id="target" title="Direct worker tasks bypass the Lead and run with a fresh isolated context">
         <option value="">Lead (plan team)</option>
@@ -278,7 +299,11 @@ function render(){
   $('folder').textContent=s.folder+(s.existingCode?' (existing code)':'')+(total?' · '+fmtTokens(total)+' tokens used':'')+(totalCost>0?' ($'+totalCost.toFixed(2)+')':'')+(eff.length?' · '+eff.join(', '):'');
   $('doneline').hidden=!s.definitionOfDone;$('doneline').textContent='Done when: '+(s.definitionOfDone||'');
   if(document.activeElement!==$('dod')&&!$('dod').dataset.dirty)$('dod').value=s.definitionOfDone||'';
-  const st=$('status');st.textContent=s.goalReached?'goal reached':s.status;st.className='pill '+(s.goalReached?'goal':s.status);
+  const waiting=!!(s.question&&s.status==='running'&&!s.goalReached);
+  const st=$('status');
+  st.textContent=s.goalReached?'goal reached':waiting?'waiting for you':s.status;
+  st.className='pill '+(s.goalReached?'goal':waiting?'waiting':s.status);
+  document.title=s.question?'● Action needed · agentHerd':'agentHerd';
   $('pause').disabled=s.status!=='running';
   $('resume').disabled=s.status==='running'||s.status==='stopped';
   if(document.activeElement!==$('max'))$('max').value=s.maxAgents;
@@ -291,10 +316,26 @@ function render(){
   if(s.phase==='brief'||s.question)docs.push(['BRIEF.md','Brief'],['DESIGN.md','Design']);
   if(s.acceptance&&s.acceptance.command)docs.push(['ACCEPTANCE.md','Acceptance tests']);
   $('docs').hidden=!docs.length;$('docs').replaceChildren(...docLinks(docs));
-  $('ask').hidden=!s.question;
+  const ab=$('askbar');
+  ab.hidden=!s.question;
   if(s.question){
+    $('asktitle').textContent=s.phase==='brief'?'Kickoff brief ready — approve to start building':'The Lead is waiting for your reply';
     $('asktext').textContent=s.question.text;
     $('askdocs').replaceChildren(...(s.phase==='brief'?docLinks([['BRIEF.md','Read the brief'],['DESIGN.md','Read the design']]):[]));
+    const act=$('askactions');
+    const qSig=(s.phase||'')+':'+(s.question.t||s.question.text);
+    if(act.dataset.sig!==qSig){
+      act.dataset.sig=qSig;
+      act.replaceChildren();
+      if(s.phase==='brief'){
+        const ok=el('button','primary','Approve & start building');
+        ok.onclick=async()=>{ok.disabled=true;ok.textContent='Approving…';await post('/api/message',{text:'Approved — start building'});};
+        act.append(ok);
+      }
+      const focusBtn=el('button','','Write detailed reply');
+      focusBtn.onclick=()=>{$('target').value='';$('msg').scrollIntoView({behavior:'smooth',block:'center'});$('msg').focus();};
+      act.append(focusBtn);
+    }
     $('msg').placeholder='Your answer to the Lead (sent to the Lead). Cmd+Enter sends.';
   }else $('msg').placeholder='Tell the Lead what you want next, or pick an agent / type @frontend … for a direct fresh-context task. Cmd+Enter sends.';
   const prv=s.preview||{status:'off'};
@@ -306,10 +347,10 @@ function render(){
   $('gallerysec').hidden=!shots.length;
   $('gallery').replaceChildren(...shots.map(([t,f])=>{const a=el('a');a.href=`/shots/T${t.id}/${encodeURIComponent(f)}?v=${t.attempts||0}`;a.target='_blank';a.rel='noopener';a.title='#'+t.id+' '+t.title;const i=el('img');i.src=a.href;i.alt=f;i.loading='lazy';a.append(i,'#'+t.id+' '+f);return a}));
   const bn=$('banner');
-  bn.hidden=s.status!=='limited'&&!s.goalReached&&s.phase!=='brief';
+  bn.hidden=s.status!=='limited'&&!s.goalReached&&(s.phase!=='brief'||!!s.question);
   if(s.status==='limited')bn.textContent='Usage limit reached. The team resumes'+(s.resumeAt?' at '+new Date(s.resumeAt).toLocaleTimeString():' soon')+'. Pick another Model or Provider above to continue now.';
   else if(s.goalReached)bn.textContent='Goal reached: the team paused so it stops using tokens. Send a message or press Resume to keep going.';
-  else if(s.phase==='brief')bn.textContent=s.question?'Kickoff: the brief is ready. Read it and answer the Lead (approve it, or say what to change) to start the build.':'Kickoff: the team writes a brief (who it is for, features, stack, design) for you to approve before anything is built.';
+  else if(s.phase==='brief'&&!s.question)bn.textContent='Kickoff: the team writes a brief (who it is for, features, stack, design) for you to approve before anything is built.';
 
   const activeProv=plist.find(p=>p.name===s.provider);
   const baseModels=activeProv&&activeProv.cli==='agy'?AGY_MODELS:CLAUDE_MODELS;
@@ -418,6 +459,13 @@ async function send(){
   if(r){$('msg').value='';$('sent').textContent=r.taskId?`Direct task #${r.taskId} sent to ${ROLES[r.routed]||r.routed} (fresh context)`:'Sent to the Lead'}
 }
 $('send').onclick=send;
+async function sendAskReply(){
+  const inp=$('askinput'),text=inp.value.trim();if(!text)return;
+  const r=await post('/api/message',{text});
+  if(r){inp.value='';$('sent').textContent='Sent to the Lead'}
+}
+$('asksend').onclick=sendAskReply;
+$('askinput').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();sendAskReply()}};
 $('dod').oninput=()=>{$('dod').dataset.dirty='1';$('dodsaved').textContent=''};
 $('dodsave').onclick=async()=>{if(await post('/api/control',{definitionOfDone:$('dod').value})){delete $('dod').dataset.dirty;$('dodsaved').textContent='Saved. The Lead checks the work against it.'}};
 $('msg').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();send()}};
