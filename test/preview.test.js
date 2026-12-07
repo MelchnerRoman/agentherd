@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { detect, staticFile } from '../src/preview.js';
 import { parseArgs as shotArgs } from '../src/tools/shot-mac.js';
-import { parseArgs as imageArgs, openaiSize } from '../src/tools/image.js';
+import { parseArgs as imageArgs, openaiSize, higgsfieldShape, _higgsfield } from '../src/tools/image.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ah-pv-'));
 
@@ -35,4 +35,32 @@ test('helper scripts parse their arguments', () => {
   assert.deepEqual(imageArgs(['a hero sprite', 'assets/hero.png', '--size', '512x768']), { prompt: 'a hero sprite', out: 'assets/hero.png', width: 512, height: 768 });
   assert.ok(imageArgs(['prompt', 'out.jpg']).error);
   assert.equal(openaiSize(512, 768), '1024x1536');
+});
+
+test('Higgsfield: closest aspect ratio, submit, poll the status_url, download images[0].url', async () => {
+  assert.deepEqual(higgsfieldShape(1024, 1024), { aspect_ratio: '1:1', resolution: '720p' });
+  assert.deepEqual(higgsfieldShape(1920, 1080), { aspect_ratio: '16:9', resolution: '1080p' });
+  assert.deepEqual(higgsfieldShape(512, 768), { aspect_ratio: '2:3', resolution: '720p' });
+  const calls = [];
+  const replies = [
+    { status: 'queued', request_id: 'r1', status_url: 'https://api.higgsfield.ai/requests/r1/status' },
+    { status: 'in_progress' },
+    { status: 'completed', images: [{ url: 'https://cdn.example/img.png' }] },
+  ];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {
+    calls.push({ url, method: opts.method ?? 'GET', auth: opts.headers?.Authorization, body: opts.body });
+    if (url.startsWith('https://cdn.')) return new Response(Buffer.from('PNGDATA'));
+    return Response.json(replies.shift());
+  };
+  try {
+    const img = await _higgsfield({ prompt: 'a knight sprite', width: 1024, height: 1024 }, 'id:secret', { sleep: async () => {} });
+    assert.equal(img.toString(), 'PNGDATA');
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(calls[0].url, 'https://api.higgsfield.ai/higgsfield-ai/soul/standard');
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].auth, 'Key id:secret');
+  assert.deepEqual(JSON.parse(calls[0].body), { prompt: 'a knight sprite', aspect_ratio: '1:1', resolution: '720p', batch_size: 1 });
+  assert.deepEqual(calls.slice(1, 3).map((c) => c.url), ['https://api.higgsfield.ai/requests/r1/status', 'https://api.higgsfield.ai/requests/r1/status']);
+  assert.equal(calls[3].url, 'https://cdn.example/img.png');
 });
