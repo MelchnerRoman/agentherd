@@ -53,20 +53,45 @@ button:disabled{opacity:.5;cursor:default}
 form{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;display:grid;gap:10px}
 label{display:grid;gap:4px;font-size:13px;font-weight:600}
 label span{font-weight:400;color:var(--mute)}
-label.check{display:block}
-label.check span{display:block;margin-top:2px}
+label.check{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:center}
+label.check input{width:auto;margin:0}
+label.check span{grid-column:2}
 input,textarea{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 9px;width:100%}
 textarea{min-height:70px;resize:vertical}
 .err{color:var(--bad);font-size:13px;min-height:1em;margin:0}
 .empty{color:var(--mute)}
+header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+dialog{border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);padding:0;width:min(560px,calc(100vw - 32px))}
+dialog::backdrop{background:rgb(0 0 0 / .45)}
+dialog form{border:0;padding:18px 20px;gap:14px}
+dialog h2{font:600 20px/1.2 var(--serif);text-transform:none;letter-spacing:0;color:var(--ink);margin:0}
+dialog fieldset{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:grid;gap:10px;margin:0}
+dialog legend{font-size:13px;font-weight:600;padding:0 4px}
+dialog legend a{font-weight:400;margin-left:6px;color:var(--accent)}
+.keyrow{display:grid;grid-template-columns:1fr auto;gap:6px;align-items:end}
+.keyrow input{width:100%;font-family:var(--mono)}
+.keystate{font-size:12px;color:var(--mute);font-weight:400}
+.keystate.on{color:var(--work)}
+.note{margin:0;font-size:13px;color:var(--mute)}
+.dlgacts{display:flex;justify-content:flex-end;gap:8px}
 #banner{margin:0;padding:10px 24px;background:var(--warnbg);color:var(--warn);font-weight:600;border-bottom:1px solid var(--warn)}
 </style>
 </head>
 <body>
 <header>
-  <h1>agentHerd</h1>
-  <p>Your projects. Only one team runs at a time: starting one stops the others.</p>
+  <div><h1>agentHerd</h1>
+  <p>Your projects. Only one team runs at a time: starting one stops the others.</p></div>
+  <button id="settings" type="button">Settings</button>
 </header>
+<dialog id="keysdlg" aria-labelledby="keystitle">
+  <form id="keysform" method="dialog">
+    <h2 id="keystitle">API keys</h2>
+    <p class="note">The agents use these to generate images (sprites, backgrounds, app icons); Higgsfield is tried first, then fal.ai, then OpenAI. Without any key they draw SVG. Keys are saved in ~/.agentherd/keys.json on this Mac, readable only by you, and apply to every project from the next agent run on.</p>
+    <div id="keyfields"></div>
+    <p id="keyerr" class="err" role="alert"></p>
+    <div class="dlgacts"><button type="button" id="keyclose">Close</button><button class="primary" id="keysave">Save</button></div>
+  </form>
+</dialog>
 <p id="banner" hidden></p>
 <main>
   <section>
@@ -184,8 +209,44 @@ $('new').onsubmit=async(e)=>{
   }catch(err){$('err').textContent=err.message}
   finally{btn.disabled=false;btn.textContent='Start team'}
 };
-load();
-setInterval(load,3000);
+// API keys: the page only ever sees whether a key is set and its last 4 characters
+async function loadKeys(){
+  const r=await fetch('/api/keys');
+  if(!r.ok)throw new Error(r.status===404?'This home page runs an older agentHerd. Stop it and run agentherd hub again.':'Could not load the keys ('+r.status+')');
+  const list=await r.json();
+  const groups=new Map();
+  for(const k of list){if(!groups.has(k.group))groups.set(k.group,[]);groups.get(k.group).push(k)}
+  $('keyfields').replaceChildren(...[...groups].map(([g,keys])=>{
+    const fs=el('fieldset'),lg=el('legend','',g);
+    const a=el('a','','get a key');a.href=keys[0].url;a.target='_blank';a.rel='noopener';lg.append(a);fs.append(lg);
+    for(const k of keys){
+      const row=el('div','keyrow'),lab=el('label','',k.label);
+      const st=el('span','keystate'+(k.set?' on':''),k.set?`set${k.last4?' (…'+k.last4+')':''}${k.source==='shell'?' from your shell':''}`:'not set');
+      const inp=el('input');inp.type='password';inp.autocomplete='off';inp.spellcheck=false;inp.name=k.name;inp.placeholder=k.set?'Leave empty to keep it':'Paste the key';
+      lab.append(st,inp);row.append(lab);
+      if(k.source==='saved'){const rm=el('button','','Remove');rm.type='button';rm.onclick=()=>saveKeys({[k.name]:null});row.append(rm)}
+      fs.append(row);
+    }
+    return fs;
+  }));
+}
+async function saveKeys(keys){
+  $('keyerr').textContent='';
+  try{await post('/api/keys',{keys});await loadKeys();return true}
+  catch(e){$('keyerr').textContent=e.message;return false}
+}
+$('settings').onclick=async()=>{$('keyerr').textContent='';await loadKeys().catch(e=>$('keyerr').textContent=e.message);$('keysdlg').showModal()};
+$('keyclose').onclick=()=>$('keysdlg').close();
+$('keysform').onsubmit=async(e)=>{
+  e.preventDefault();
+  const keys={};
+  for(const i of $('keyfields').querySelectorAll('input'))if(i.value.trim())keys[i.name]=i.value.trim();
+  if(!Object.keys(keys).length)return $('keysdlg').close();
+  if(await saveKeys(keys))$('keysdlg').close();
+};
+if(location.hash==='#settings')$('settings').click();
+// one request at a time: a slow answer must not pile up more requests behind it
+(async function poll(){await load();setTimeout(poll,3000)})();
 </script>
 </body>
 </html>

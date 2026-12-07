@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { SCHEMAS } from './roles.js';
 import { providerEnv, providerModel } from './providers.js';
+import { withKeys } from './keys.js';
 
 // Agents pipe output through cat/head/tail/grep; in dontAsk mode one unlisted part denies the whole command.
 // Lead and Reviewer have repo snapshots / diffs pre-injected, so dropping Bash saves ~1.2k schema tokens/turn.
@@ -234,7 +235,7 @@ function isPingPong(recent) {
 // model: the owner's per-role pick; it wins over the provider profile and suggested/role model
 export function runAgent({ role, prompt, cwd, onActivity, provider, model: picked, suggestedModel, effort, needsWeb = false, noTools = false, maxToolCalls = 0, maxBudgetUsd }) {
   const cli = provider?.cli === 'agy' ? 'agy' : 'claude';
-  const env = provider ? providerEnv(provider) : { ...process.env };
+  const env = withKeys(provider ? providerEnv(provider) : { ...process.env }); // read per run: new keys apply at once
   const model = picked || (provider ? providerModel(provider, role, suggestedModel, effort) : (suggestedModel || role.model));
   const eff = provider?.env?.CLAUDE_CODE_EFFORT_LEVEL ? undefined : (effort ?? role.effort);
   const bin = cli === 'agy' ? resolveAgyBin() : (process.env.AGENTHERD_CLAUDE ?? 'claude');

@@ -68,3 +68,20 @@ test('forget removes a project from the list', async () => {
   assert.equal((await call('POST', '/api/forget', { folder: f })).status, 200);
   assert.ok(!(await call('GET', '/api/projects')).body.some((x) => x.folder === path.resolve(f)));
 });
+
+test('API keys: saved privately, never sent back, passed to agents, removable', async () => {
+  const { withKeys } = await import('../src/keys.js');
+  const secret = 'sk-test-0123456789abcd';
+  assert.equal((await call('POST', '/api/keys', { keys: { NOPE: 'x' } })).status, 400);
+  assert.equal((await call('POST', '/api/keys', { keys: { FAL_KEY: 'two words' } })).status, 400);
+  const r = await call('POST', '/api/keys', { keys: { FAL_KEY: secret } });
+  assert.equal(r.status, 200);
+  assert.ok(!JSON.stringify(r.body).includes(secret));
+  const fal = (await call('GET', '/api/keys')).body.find((k) => k.name === 'FAL_KEY');
+  assert.deepEqual([fal.set, fal.source, fal.last4], [true, 'saved', 'abcd']);
+  const file = path.join(process.env.AGENTHERD_HOME, 'keys.json');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(withKeys({ PATH: '/bin' }).FAL_KEY, secret);
+  await call('POST', '/api/keys', { keys: { FAL_KEY: null } });
+  assert.equal(withKeys({}).FAL_KEY, undefined);
+});

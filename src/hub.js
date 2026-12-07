@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadState, createState, counts } from './store.js';
+import { keyStatus, saveKeys } from './keys.js';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { watchCode } from './selfupdate.js';
@@ -12,13 +13,24 @@ import { readDaemon, ensureDaemon, stopOtherTeams, api, HUB_PORT } from './clien
 import { listProjects, registerProject, forgetProject } from './projects.js';
 import { mergeStatus, mergeIntoOwnerBranch } from './git.js';
 
+// git takes 0.1-0.3 s per project (more while agents use it) and blocks the server: reuse it for a while
+const MERGE_TTL = 30_000;
+const mergeCache = new Map();
+function cachedMerge(folder) {
+  const hit = mergeCache.get(folder);
+  if (hit && Date.now() - hit.t < MERGE_TTL) return hit.v;
+  let v = null;
+  try { v = mergeStatus(folder); } catch {}
+  mergeCache.set(folder, { t: Date.now(), v });
+  return v;
+}
+
 function describe({ folder, lastUsed }) {
   const exists = fs.existsSync(folder);
   let state = null;
   try { state = exists ? loadState(folder) : null; } catch {}
   const d = exists ? readDaemon(folder) : null;
-  let merge = null;
-  try { merge = state ? mergeStatus(folder) : null; } catch {}
+  const merge = state ? cachedMerge(folder) : null;
   const status = !state ? 'new' : !d ? 'stopped' : state.goalReached ? 'goal reached' : state.status;
   return {
     folder, name: path.basename(folder), lastUsed, exists, status, port: d?.port ?? null,
@@ -58,9 +70,14 @@ export function createHub() {
         return res.end(fs.readFileSync(new URL('../web/hub.html', import.meta.url)));
       }
       if (req.method === 'GET' && pathname === '/api/projects') return send(res, 200, listProjects().map(describe));
+      if (req.method === 'GET' && pathname === '/api/keys') return send(res, 200, keyStatus());
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
       let body;
       try { body = await readJson(req); } catch (e) { return send(res, 400, { error: e.message }); }
+      if (pathname === '/api/keys') {
+        const err = saveKeys(body.keys);
+        return err ? send(res, 400, { error: err }) : send(res, 200, keyStatus());
+      }
       const bad = checkFolder(body.folder);
       if (bad) return send(res, 400, { error: bad });
       const folder = path.resolve(body.folder);
@@ -85,6 +102,7 @@ export function createHub() {
       if (pathname === '/api/merge') {
         if (!loadState(folder)) return send(res, 400, { error: 'not an agentHerd project' });
         const r = mergeIntoOwnerBranch(folder);
+        mergeCache.delete(folder);
         return send(res, r.ok ? 200 : 409, r.ok ? r : { error: r.error });
       }
       if (pathname === '/api/forget') { forgetProject(folder); return send(res, 200, { ok: true }); }
