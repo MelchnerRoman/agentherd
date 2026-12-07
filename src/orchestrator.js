@@ -550,7 +550,7 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       if (!res.ok) return failLead(res.error);
       leadFailures = 0;
       leadRetryAt = 0;
-      const { summary, dropTaskIds = [], goalReached = false, rules, question, briefApproved, definitionOfDone } = res.output;
+      const { summary, dropTaskIds = [], goalReached = false, pause = false, rules, question, briefApproved, definitionOfDone } = res.output;
       let { newTasks = [] } = res.output;
       if (state.phase === 'brief' && briefApproved) {
         state.phase = 'build';
@@ -566,12 +566,26 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       for (const r of state.rejections) r.fresh = false;
       if (Array.isArray(rules) && rules.length) writeRules(rules);
       state.proposals.splice(0, proposals.length);
-      const drop = state.tasks.filter((t) => ['backlog', 'blocked'].includes(t.status) && dropTaskIds.includes(t.id));
-      for (const t of drop) try { git.removeTaskWorktree(state.folder, t.id, { keepBranchAs: `task-${t.id}` }); } catch {}
+      const drop = state.tasks.filter((t) => ['backlog', 'blocked', 'in_progress'].includes(t.status) && dropTaskIds.includes(t.id));
+      for (const t of drop) {
+        for (const [r, entry] of running) {
+          if (entry.taskId !== t.id) continue;
+          running.delete(r);
+          idle(r);
+          entry.kill?.();
+        }
+        try { git.removeTaskWorktree(state.folder, t.id, { keepBranchAs: `task-${t.id}` }); } catch {}
+      }
       state.tasks = state.tasks.filter((t) => !drop.includes(t));
       addNew(newTasks, 'lead');
       state.leadIdle = true; // replan only after a task finishes, gets blocked, or the owner writes
       emit(name('lead'), summary || 'planned');
+      if (pause) {
+        state.status = 'paused';
+        stopAll();
+        emit('agentHerd', 'Paused and stopped running agents as requested. Send a message or press Resume to continue.');
+        return;
+      }
       if (question?.trim() && !state.question) {
         state.question = { text: question.trim(), t: now() };
         emit(name('lead'), `asks you: ${state.question.text}`);
@@ -623,9 +637,19 @@ export function createOrchestrator(state, { run = runAgent, onChange = () => {},
       .finally(() => { saveState(state); onChange(); tick(); });
   }
 
+  const STOP_PHRASE = /^(please\s+)?(stop|pause|halt)(\s+(all|everything|now|working|agents|team))?[.!]*$/i;
+
   function sendMessage(rawText, explicitRole) {
     const { role, text } = parseMessageTarget(rawText, explicitRole);
     if (!text) return null;
+    if (role === 'lead' && !state.question && STOP_PHRASE.test(text)) {
+      state.status = 'paused';
+      state.goalReached = false;
+      stopAll();
+      emit('Product owner', text);
+      emit('agentHerd', 'Paused and stopped running agents. Send a message or press Resume to continue (or /stop to exit).');
+      return { routed: 'pause' };
+    }
     if (state.goalReached) {
       state.goalReached = false;
       if (state.status === 'paused') state.status = 'running';

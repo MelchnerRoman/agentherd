@@ -234,7 +234,7 @@ const server = http.createServer(async (req, res) => {
         try { providerEnv(providers[provider]); } catch (e) { return send(res, 400, { error: e.message }); }
       }
       if (action === undefined && maxAgents === undefined && provider === undefined) return send(res, 400, { error: 'nothing to do' });
-      if (action === 'pause') state.status = 'paused';
+      if (action === 'pause') { state.status = 'paused'; orch.stopAll(); }
       if (action === 'resume') { state.status = 'running'; state.goalReached = false; }
       if (action === 'stop') state.status = 'stopped';
       if (provider !== undefined) {

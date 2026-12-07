@@ -1124,3 +1124,33 @@ test('with a definition of done, acceptance tests decide whether the goal is rea
   assert.equal(state.status, 'paused');
   assert.equal(state.goalReached, true);
 });
+
+test('lead dropping an in_progress task or returning pause: true kills running agents', async () => {
+  const { state, o, calls, last } = setup({ tasks: [{ role: 'backend' }, { role: 'frontend' }] });
+  o.tick();
+  const backendRun = calls.find((c) => c.role === 'backend');
+  const frontendRun = calls.find((c) => c.role === 'frontend');
+  assert.ok(backendRun && frontendRun);
+  // Lead drops backend's in_progress task (T1) and pauses the team
+  await last('lead').resolve({ ok: true, output: { summary: 'stopping as requested', newTasks: [], dropTaskIds: [1], goalReached: false, pause: true } });
+  assert.equal(backendRun.killed, true);
+  assert.equal(frontendRun.killed, true);
+  assert.equal(state.status, 'paused');
+  assert.equal(o.running.size, 0);
+  // T1 was dropped; T2 was recovered cleanly back to backlog
+  assert.deepEqual(state.tasks.map((t) => [t.id, t.status]), [[2, 'backlog']]);
+});
+
+test('typing "stop" or "pause" as a message immediately pauses and kills running agents without waking Lead', () => {
+  const { state, o, calls, count } = setup({ tasks: [{ role: 'backend' }] });
+  state.leadIdle = true;
+  o.tick();
+  const backendRun = calls.find((c) => c.role === 'backend');
+  assert.ok(backendRun);
+  const r = o.sendMessage('stop');
+  assert.equal(r.routed, 'pause');
+  assert.equal(backendRun.killed, true);
+  assert.equal(state.status, 'paused');
+  assert.equal(o.running.size, 0);
+  assert.equal(count('lead'), 0);
+});
