@@ -71,9 +71,10 @@ test('forget removes a project from the list', async () => {
 
 test('API keys: saved privately, never sent back, passed to agents, removable', async () => {
   const { withKeys } = await import('../src/keys.js');
-  const secret = 'sk-test-0123456789abcd';
+  const secret = 'test-id:0123456789abcd';
   assert.equal((await call('POST', '/api/keys', { keys: { NOPE: 'x' } })).status, 400);
   assert.equal((await call('POST', '/api/keys', { keys: { FAL_KEY: 'two words' } })).status, 400);
+  assert.equal((await call('POST', '/api/keys', { keys: { FAL_KEY: 'only-the-key-id-0123' } })).status, 400); // half a fal key
   const r = await call('POST', '/api/keys', { keys: { FAL_KEY: secret } });
   assert.equal(r.status, 200);
   assert.ok(!JSON.stringify(r.body).includes(secret));
